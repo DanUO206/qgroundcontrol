@@ -79,6 +79,31 @@ Item {
         return qsTr("Unknown SYSID %1").arg(vehicle.id)
     }
 
+    function _inspectAndAssign(vehicleId) {
+        // These two buttons are deliberate operator requests to change both
+        // inspection and joystick targets. JoystickManager performs the
+        // stop/rebind/restart atomically and preserves a disabled state.
+        if (root._joystickManager) {
+            root._joystickManager.assignedVehicleId = vehicleId
+        }
+        QGroundControl.multiVehicleManager.selectTeamVehicle(vehicleId)
+    }
+
+    function _joystickStatusText() {
+        if (!root._joystickManager) {
+            return qsTr("Joystick unavailable")
+        }
+        const assigned = root._joystickManager.assignedVehicle
+        const assignedName = assigned
+                ? root._vehicleRole(assigned)
+                : qsTr("Unavailable SYSID %1").arg(root._joystickManager.assignedVehicleId)
+        const outputState = root._joystickManager.outputEnabled
+                ? qsTr("ENABLED")
+                : (assigned ? qsTr("DISABLED") : qsTr("UNAVAILABLE"))
+        return qsTr("Inspecting: %1 · Joystick target: %2 · Output: %3")
+                .arg(root._vehicleRole(root._activeVehicle)).arg(assignedName).arg(outputState)
+    }
+
     Rectangle {
         id: dualVideoPanel
         anchors.left: parent.left
@@ -281,11 +306,15 @@ Item {
 
         QGCButton {
             text: qsTr("Inspect UAV")
-            onClicked: QGroundControl.multiVehicleManager.selectTeamVehicle(1)
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Inspect UAV and make UAV the joystick target")
+            onClicked: root._inspectAndAssign(1)
         }
         QGCButton {
             text: qsTr("Inspect UGV")
-            onClicked: QGroundControl.multiVehicleManager.selectTeamVehicle(2)
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Inspect UGV and make UGV the joystick target")
+            onClicked: root._inspectAndAssign(2)
         }
         QGCButton {
             text: qsTr("Parameters")
@@ -299,10 +328,7 @@ Item {
             QGCLabel {
                 id: joystickText
                 anchors.centerIn: parent
-                text: _joystickManager
-                      ? qsTr("Joystick: SYSID %1 · %2").arg(_joystickManager.assignedVehicleId)
-                        .arg(_joystickManager.outputEnabled ? qsTr("ENABLED") : qsTr("DISABLED"))
-                      : qsTr("Joystick unavailable")
+                text: root._joystickStatusText()
                 color: _joystickManager && _joystickManager.outputEnabled ? "white" : qgcPal.textPrimary
                 font.pointSize: ScreenTools.smallFontPointSize
             }
@@ -372,6 +398,31 @@ Item {
                     currentVehicle: root._uav
                     color: qgcPal.textPrimary
                 }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: ScreenTools.defaultFontPixelWidth * 0.35
+
+                QGCButton {
+                    Layout.fillWidth: true
+                    text: qsTr("Follow UGV")
+                    onClicked: DuoOperationalActions.requestFollowUgv()
+                }
+                QGCButton {
+                    Layout.fillWidth: true
+                    text: qsTr("Locate UGV")
+                    onClicked: DuoOperationalActions.requestLocateUgv()
+                }
+            }
+
+            QGCLabel {
+                Layout.fillWidth: true
+                visible: DuoOperationalActions.status !== ""
+                text: DuoOperationalActions.status
+                color: qgcPal.warningText
+                wrapMode: Text.WordWrap
+                font.pointSize: ScreenTools.smallFontPointSize
             }
 
             QGCLabel {

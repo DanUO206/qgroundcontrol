@@ -1,5 +1,6 @@
 #include "CustomPlugin.h"
 #include "CustomSettings.h"
+#include "DuoOperationalActions.h"
 #include "ObstacleModel.h"
 #include "PositionCorrectionController.h"
 #include "PerimeterScanComplexItem.h"
@@ -45,6 +46,7 @@ CustomPlugin::CustomPlugin(QObject *parent)
     qmlRegisterSingletonInstance("DuoGCS", 1, 0, "ObstacleModel", ObstacleModel::instance());
     qmlRegisterSingletonInstance("DuoGCS", 1, 0, "RtlAlertMonitor", RtlAlertMonitor::instance());
     qmlRegisterSingletonInstance("DuoGCS", 1, 0, "PositionCorrectionController", PositionCorrectionController::instance());
+    qmlRegisterSingletonInstance("DuoGCS", 1, 0, "DuoOperationalActions", DuoOperationalActions::instance());
 
     _showAdvancedUI = false;
     (void) connect(this, &QGCCorePlugin::showAdvancedUIChanged, this, &CustomPlugin::_advancedChanged);

@@ -788,6 +788,20 @@ void Joystick::_handleButtons()
             return;
         }
 
+        const quint64 pollingGeneration = _pollingGeneration;
+        Vehicle *const pollingVehicle = vehicle;
+        const auto invokeButtonAction = [this, pollingGeneration, pollingVehicle](const QString &action, ButtonEvent_t event) {
+            QMetaObject::invokeMethod(this, [this, action, event, pollingGeneration, pollingVehicle]() {
+                // Button events are queued from the polling thread. Reject
+                // events from a previous target after an authority switch so
+                // they cannot execute against the new recipient.
+                if (pollingGeneration != _pollingGeneration || _pollingVehicle != pollingVehicle) {
+                    return;
+                }
+                _executeButtonAction(action, event);
+            }, Qt::QueuedConnection);
+        };
+
         //-- Process button press/release
         const int buttonDelay = static_cast<int>(1000.0 / _joystickSettings.buttonFrequencyHz()->rawValue().toDouble());
         QSet<QString> executedActions;
@@ -809,9 +823,7 @@ void Joystick::_handleButtons()
                         assignedAction->buttonElapsedTimer.start();
                         qCDebug(JoystickLog) << "Repeat - button:action" << buttonIndex << buttonAction;
                         // Post to the GUI thread for safe access to class members.
-                        QMetaObject::invokeMethod(this, [this, buttonAction]() {
-                            _executeButtonAction(buttonAction, ButtonEventRepeat);
-                        }, Qt::QueuedConnection);
+                        invokeButtonAction(buttonAction, ButtonEventRepeat);
                     }
                 } else {
                     if (buttonEventState == ButtonEventDownTransition) {
@@ -849,9 +861,7 @@ void Joystick::_handleButtons()
                         // several such buttons are all in the same event state simultaneously.
                         if (!executedActions.contains(buttonAction)) {
                             // Post to the GUI thread for safe access to class members.
-                            QMetaObject::invokeMethod(this, [this, buttonAction]() {
-                                _executeButtonAction(buttonAction, ButtonEventDownTransition);
-                            }, Qt::QueuedConnection);
+                            invokeButtonAction(buttonAction, ButtonEventDownTransition);
                             executedActions.insert(buttonAction);
                         }
                         continue;
@@ -861,9 +871,7 @@ void Joystick::_handleButtons()
                 // Same deduplication guard for release events.
                 if (!executedActions.contains(buttonAction)) {
                     // Post to the GUI thread for safe access to class members.
-                    QMetaObject::invokeMethod(this, [this, buttonAction]() {
-                        _executeButtonAction(buttonAction, ButtonEventUpTransition);
-                    }, Qt::QueuedConnection);
+                    invokeButtonAction(buttonAction, ButtonEventUpTransition);
                     executedActions.insert(buttonAction);
                 }
                 continue;
@@ -1148,6 +1156,7 @@ void Joystick::_handleAxis()
                 << "pitchExtension:" << pitchExtension
                 << "rollExtension:" << rollExtension
                 << "additionalAxesFunction: MANUAL_CONTROL"
+                << "targetSysId:" << vehicle->id()
                 << "aux1:" << auxManualControl1
                 << "aux2:" << auxManualControl2
                 << "aux3:" << auxManualControl3
@@ -1164,6 +1173,7 @@ void Joystick::_handleAxis()
                 << "pitchExtension:" << pitchExtension
                 << "rollExtension:" << rollExtension
                 << "additionalAxesFunction: RC_CHANNELS_OVERRIDE"
+                << "targetSysId:" << vehicle->id()
                 << "rcOverridePwm[0]:" << auxRcOverridePwm[0] << "enabled:" << auxRcOverrideEnabled[0]
                 << "rcOverridePwm[1]:" << auxRcOverridePwm[1] << "enabled:" << auxRcOverrideEnabled[1]
                 << "rcOverridePwm[2]:" << auxRcOverridePwm[2] << "enabled:" << auxRcOverrideEnabled[2]
@@ -1214,7 +1224,11 @@ void Joystick::_startPollingForVehicle(Vehicle &vehicle)
 
     _pollingVehicle = &vehicle;
     _armLockoutMessageShown = false;
-    qCDebug(JoystickLog) << "Started joystick polling for vehicle. Vehicle id:" << _pollingVehicle->id();
+    Vehicle *const inspectedVehicle = MultiVehicleManager::instance()->activeVehicle();
+    qCDebug(JoystickLog) << "Started joystick polling for vehicle"
+                          << "effectiveSysId:" << _pollingVehicle->id()
+                          << "requestedSysId:" << _joystickManager->assignedVehicleId()
+                          << "inspectedSysId:" << (inspectedVehicle ? inspectedVehicle->id() : 0);
 
     _buildAvailableButtonsActionList(_pollingVehicle);
 
@@ -1290,6 +1304,10 @@ void Joystick::_stopAllPollingForVehicle()
 {
     qCDebug(JoystickLog) << "Stopping all joystick polling for vehicle. Current flags:" << _pollingFlagsToString(_pollingFlags);
 
+    // Invalidate button callbacks already queued to the GUI thread before the
+    // old vehicle is disconnected or a new target is started.
+    ++_pollingGeneration;
+
     if (_pollingVehicle) {
         _pollingVehicle->sendJoystickAuxRcOverrideThreadSafe({}, {}, false);
         (void) disconnect(this, nullptr, _pollingVehicle, nullptr);
@@ -1316,6 +1334,7 @@ void Joystick::_stopAllPollingForVehicle()
     // "Internal Error: No vehicle for joystick!" warnings.
     _pollingVehicle = nullptr;
     _pollingFlags = remainingFlags;
+    _resetButtonEventStates();
     qCDebug(JoystickLog) << "Remaining flags:" << _pollingFlagsToString(_pollingFlags);
 
     if (remainingFlags.testFlag(PollingForConfiguration) && !isRunning()) {

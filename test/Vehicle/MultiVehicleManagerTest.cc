@@ -7,6 +7,7 @@
 
 #include "MockLink.h"
 #include "MultiVehicleManager.h"
+#include "JoystickManager.h"
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 
@@ -108,6 +109,16 @@ void MultiVehicleManagerTest::_testRoleVehiclesUseExplicitSystemIds()
     QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->activeVehicle()
                                  && MultiVehicleManager::instance()->activeVehicle()->id() == quint32(1),
                              TestTimeout::longMs());
+
+    // Native joystick enablement follows the assigned control target, not the
+    // inspected active vehicle. This reproduces the physical TX15 log path:
+    // inspect UAV (SYSID 1) while authority remains with UGV (SYSID 2).
+    JoystickManager* const joystickManager = JoystickManager::instance();
+    joystickManager->setAssignedVehicleId(2);
+    joystickManager->setOutputEnabled(false);
+    joystickManager->setActiveJoystickEnabledForActiveVehicle(true);
+    QVERIFY(joystickManager->outputEnabled());
+    joystickManager->setOutputEnabled(false);
 
     ugvLink->disconnect();
     QTRY_VERIFY_WITH_TIMEOUT(!MultiVehicleManager::instance()->getVehicleById(2), TestTimeout::longMs());

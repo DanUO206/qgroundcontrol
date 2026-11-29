@@ -33,6 +33,7 @@ private slots:
 
     // Polling control tests
     void _pollingControlTest();
+    void _authoritySwitchRoutesManualControlToOnlyAssignedVehicle();
     void _sensorUpdateRoutesToCorrectSignalsTest();
 
     // Multiple controller handling tests

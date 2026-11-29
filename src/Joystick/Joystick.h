@@ -421,6 +421,7 @@ private:
     void _stopPollingThread();
     QString _pollingFlagsToString(PollingFlags flags) const;
     PollingFlags _pollingFlags = PollingNone;
+    quint64 _pollingGeneration = 0;
 
     Vehicle* _pollingVehicle = nullptr;
     bool _armLockoutMessageShown = false;  ///< Reset per polled vehicle, so the message shows once per sync

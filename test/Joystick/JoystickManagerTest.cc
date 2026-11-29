@@ -6,10 +6,19 @@
 #include <QtCore/QRegularExpression>
 #include <QtTest/QSignalSpy>
 
+#include "Joystick.h"
 #include "JoystickManager.h"
 #include "JoystickSDL.h"
+#include "LinkManager.h"
+#include "MAVLinkLib.h"
+#include "MockConfiguration.h"
 #include "MockJoystick.h"
+#include "MockLink.h"
+#include "MultiVehicleManager.h"
+#include "QmlObjectListModel.h"
+#include "RemoteControlCalibrationController.h"
 #include "SDLJoystick.h"
+#include "Vehicle.h"
 
 void JoystickManagerTest::initTestCase()
 {
@@ -24,6 +33,17 @@ void JoystickManagerTest::init()
 
 void JoystickManagerTest::cleanup()
 {
+    JoystickManager *const manager = JoystickManager::instance();
+    manager->setOutputEnabled(false);
+    manager->_setActiveJoystickByName(QString());
+
+    if (LinkManager::instance()->links().count() > 0) {
+        LinkManager::instance()->disconnectAll();
+        QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->vehicles()->count() == 0
+                                     && !MultiVehicleManager::instance()->activeVehicle(),
+                                 TestTimeout::mediumMs());
+    }
+
     _mockJoystick1.reset();
     _mockJoystick2.reset();
     UnitTest::cleanup();
@@ -292,6 +312,128 @@ void JoystickManagerTest::_pollingControlTest()
     // Verify the manager has the joystick available
     QStringList names = manager->availableJoystickNames();
     QVERIFY(names.contains(QStringLiteral("Polling Test Controller")));
+}
+
+void JoystickManagerTest::_authoritySwitchRoutesManualControlToOnlyAssignedVehicle()
+{
+    JoystickManager *const manager = JoystickManager::instance();
+    MultiVehicleManager::instance()->init();
+
+    auto *uavConfig = new MockConfiguration(QStringLiteral("Authority SYSID 1"));
+    uavConfig->setFirmwareType(MAV_AUTOPILOT_PX4);
+    uavConfig->setVehicleType(MAV_TYPE_QUADROTOR);
+    uavConfig->setSystemId(1);
+    QPointer<MockLink> uavLink = MockLink::startMockLink(uavConfig);
+    QVERIFY(uavLink);
+
+    auto *ugvConfig = new MockConfiguration(QStringLiteral("Authority SYSID 2"));
+    ugvConfig->setFirmwareType(MAV_AUTOPILOT_PX4);
+    ugvConfig->setVehicleType(MAV_TYPE_GROUND_ROVER);
+    ugvConfig->setSystemId(2);
+    QPointer<MockLink> ugvLink = MockLink::startMockLink(ugvConfig);
+    QVERIFY(ugvLink);
+
+    QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->getVehicleById(1)
+                                 && MultiVehicleManager::instance()->getVehicleById(2),
+                             TestTimeout::longMs());
+
+    const QString joystickName = QStringLiteral("Authority Routing Controller");
+    _mockJoystick1 = std::unique_ptr<MockJoystick>(MockJoystick::create(joystickName, 6, 16, 1));
+    QVERIFY(_mockJoystick1);
+    QVERIFY(_mockJoystick1->isValid());
+    QVERIFY(_waitForJoystickNames(manager, {joystickName}));
+
+    manager->_setActiveJoystickByName(joystickName);
+    Joystick *const joystick = manager->activeJoystick();
+    QVERIFY(joystick);
+
+    joystick->settings()->calibrated()->setRawValue(true);
+    joystick->setFunctionForChannel(RemoteControlCalibrationController::stickFunctionRoll, 0);
+    joystick->setFunctionForChannel(RemoteControlCalibrationController::stickFunctionPitch, 1);
+    joystick->setFunctionForChannel(RemoteControlCalibrationController::stickFunctionYaw, 2);
+    joystick->setFunctionForChannel(RemoteControlCalibrationController::stickFunctionThrottle, 3);
+    for (int axis = 0; axis < 4; ++axis) {
+        joystick->setAxisCalibration(axis, Joystick::AxisCalibration_t{});
+    }
+
+    QVERIFY(_mockJoystick1->setAxis(0, 12000));
+    QVERIFY(_mockJoystick1->setAxis(1, -8000));
+    QVERIFY(_mockJoystick1->setAxis(2, 4000));
+    QVERIFY(_mockJoystick1->setAxis(3, 16000));
+
+    uavLink->clearReceivedMavlinkMessageCounts();
+    ugvLink->clearReceivedMavlinkMessageCounts();
+    manager->setAssignedVehicleId(2);
+    manager->setOutputEnabled(true);
+    QVERIFY(manager->outputEnabled());
+
+    QVERIFY(UnitTest::waitForCondition(
+        [&]() { return ugvLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL) > 0; },
+        TestTimeout::mediumMs(), QStringLiteral("UGV receives assigned joystick output")));
+
+    mavlink_message_t ugvMessage{};
+    QVERIFY(ugvLink->lastReceivedMavlinkMessage(MAVLINK_MSG_ID_MANUAL_CONTROL, ugvMessage));
+    mavlink_manual_control_t ugvControl{};
+    mavlink_msg_manual_control_decode(&ugvMessage, &ugvControl);
+    QCOMPARE(ugvControl.target, static_cast<uint8_t>(2));
+    QCOMPARE(uavLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL), 0);
+
+    // Changing the explicit target must stop the old polling vehicle and
+    // preserve an already-enabled native output state for the new vehicle.
+    manager->setAssignedVehicleId(1);
+    QCOMPARE(manager->assignedVehicleId(), quint32(1));
+    QVERIFY(manager->outputEnabled());
+    uavLink->clearReceivedMavlinkMessageCounts();
+    ugvLink->clearReceivedMavlinkMessageCounts();
+
+    QVERIFY(UnitTest::waitForCondition(
+        [&]() { return uavLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL) > 0; },
+        TestTimeout::mediumMs(), QStringLiteral("UAV receives switched joystick output")));
+
+    mavlink_message_t uavMessage{};
+    QVERIFY(uavLink->lastReceivedMavlinkMessage(MAVLINK_MSG_ID_MANUAL_CONTROL, uavMessage));
+    mavlink_manual_control_t uavControl{};
+    mavlink_msg_manual_control_decode(&uavMessage, &uavControl);
+    QCOMPARE(uavControl.target, static_cast<uint8_t>(1));
+    QCOMPARE(ugvLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL), 0);
+
+    // Repeat the transfer in the opposite direction and verify the previous
+    // recipient remains silent.
+    manager->setAssignedVehicleId(2);
+    QVERIFY(manager->outputEnabled());
+    uavLink->clearReceivedMavlinkMessageCounts();
+    ugvLink->clearReceivedMavlinkMessageCounts();
+    QVERIFY(UnitTest::waitForCondition(
+        [&]() { return ugvLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL) > 0; },
+        TestTimeout::mediumMs(), QStringLiteral("UGV receives repeated switched joystick output")));
+    QVERIFY(ugvLink->lastReceivedMavlinkMessage(MAVLINK_MSG_ID_MANUAL_CONTROL, ugvMessage));
+    mavlink_msg_manual_control_decode(&ugvMessage, &ugvControl);
+    QCOMPARE(ugvControl.target, static_cast<uint8_t>(2));
+    QCOMPARE(uavLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL), 0);
+
+    // Losing the active target stops output and must not fall back to the
+    // other vehicle. Reconnection also stays disabled until explicitly enabled.
+    // MockLink can be destroyed before the delayed vehicle-removal phase drops
+    // its final link reference; this is the same expected teardown warning
+    // covered by the vehicle manager tests.
+    ignoreLogMessage("Comms.LinkInterface", QtWarningMsg,
+                     QRegularExpression("still have vehicle references:"));
+    ugvLink->disconnect();
+    QTRY_VERIFY_WITH_TIMEOUT(!MultiVehicleManager::instance()->getVehicleById(2), TestTimeout::longMs());
+    QVERIFY(!manager->outputEnabled());
+    QCOMPARE(manager->assignedVehicleId(), quint32(2));
+
+    auto *reconnectedUgvConfig = new MockConfiguration(QStringLiteral("Authority SYSID 2 Reconnect"));
+    reconnectedUgvConfig->setFirmwareType(MAV_AUTOPILOT_PX4);
+    reconnectedUgvConfig->setVehicleType(MAV_TYPE_GROUND_ROVER);
+    reconnectedUgvConfig->setSystemId(2);
+    QPointer<MockLink> reconnectedUgvLink = MockLink::startMockLink(reconnectedUgvConfig);
+    QVERIFY(reconnectedUgvLink);
+    QTRY_VERIFY_WITH_TIMEOUT(MultiVehicleManager::instance()->getVehicleById(2), TestTimeout::longMs());
+    QVERIFY(!manager->outputEnabled());
+    QCOMPARE(reconnectedUgvLink->receivedMavlinkMessageCount(MAVLINK_MSG_ID_MANUAL_CONTROL), 0);
+
+    manager->setOutputEnabled(false);
 }
 
 void JoystickManagerTest::_sensorUpdateRoutesToCorrectSignalsTest()

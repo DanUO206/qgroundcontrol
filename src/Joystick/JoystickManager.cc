@@ -166,16 +166,18 @@ Joystick *JoystickManager::activeJoystick()
 
 bool JoystickManager::activeJoystickEnabledForActiveVehicle() const
 {
-    Vehicle *activeVehicle = MultiVehicleManager::instance()->activeVehicle();
-    return joystickEnabledForVehicle(activeVehicle);
+    // This property is consumed by native joystick controls. The native
+    // controls must operate on the explicit joystick authority target, not on
+    // whichever vehicle is currently being inspected.
+    return joystickEnabledForVehicle(assignedVehicle());
 }
 
 void JoystickManager::setActiveJoystickEnabledForActiveVehicle(bool enabled)
 {
-    Vehicle *activeVehicle = MultiVehicleManager::instance()->activeVehicle();
-    if (!activeVehicle || (activeVehicle->id() != _assignedVehicleId)) {
+    Vehicle *const controlVehicle = assignedVehicle();
+    if (enabled && !controlVehicle) {
         qCWarning(JoystickManagerLog) << "Joystick authority is assigned to SYSID" << _assignedVehicleId
-                                      << "and cannot be changed through vehicle inspection";
+                                      << "but that vehicle is unavailable";
         return;
     }
     setOutputEnabled(enabled);
@@ -196,10 +198,22 @@ void JoystickManager::setAssignedVehicleId(quint32 vehicleId)
         return;
     }
 
+    const bool restoreOutput = _outputEnabled;
     setOutputEnabled(false);
     _assignedVehicleId = vehicleId;
     emit assignedVehicleChanged();
     emit activeJoystickEnabledForActiveVehicleChanged();
+
+    // An explicit target change preserves already-enabled native output, but
+    // never enables output when it was disabled.
+    if (restoreOutput) {
+        setOutputEnabled(true);
+    }
+
+    qCDebug(JoystickManagerLog) << "Joystick authority target changed"
+                                << "requestedSysId:" << vehicleId
+                                << "effectiveSysId:" << (assignedVehicle() ? assignedVehicle()->id() : 0)
+                                << "outputEnabled:" << _outputEnabled;
 }
 
 void JoystickManager::setOutputEnabled(bool enabled)

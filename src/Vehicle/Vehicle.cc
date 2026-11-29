@@ -1751,8 +1751,10 @@ void Vehicle::_sendQGCTimeToVehicle()
 void Vehicle::virtualTabletJoystickValue(double roll, double pitch, double yaw, double thrust)
 {
     // The following if statement prevents the virtualTabletJoystick from sending values if the standard joystick is enabled
-    bool isActiveVehicle = (MultiVehicleManager::instance()->activeVehicle() == this);
-    bool joystickEnabled = isActiveVehicle && JoystickManager::instance()->activeJoystickEnabledForActiveVehicle();
+    // Standard joystick output is assigned independently of inspection. Keep
+    // the virtual tablet from creating a second joystick recipient while the
+    // native joystick is enabled for either team vehicle.
+    bool joystickEnabled = JoystickManager::instance()->outputEnabled();
     if (!joystickEnabled) {
         sendJoystickDataThreadSafe(
                     static_cast<float>(roll),
