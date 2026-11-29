@@ -99,6 +99,19 @@ Item {
         return false
     }
 
+    function vehicleRoleName(vehicle) {
+        if (!vehicle) {
+            return ""
+        }
+        if (vehicle.id === 1) {
+            return qsTr("UAV")
+        }
+        if (vehicle.id === 2) {
+            return qsTr("UGV")
+        }
+        return qsTr("Unknown SYSID %1").arg(vehicle.id)
+    }
+
     QGCListView {
         id:                 vehicleList
         anchors.left:       parent.left
@@ -156,7 +169,7 @@ Item {
                     }
 
                     QGCLabel {
-                        text:                 _vehicle ? _vehicle.id : ""
+                        text:                 vehicleRoleName(_vehicle)
                         font.pointSize:       ScreenTools.largeFontPointSize
                         color:                qgcPal.textPrimary
                         Layout.alignment:     Qt.AlignHCenter

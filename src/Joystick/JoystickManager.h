@@ -22,6 +22,9 @@ class JoystickManager : public QObject
 
     Q_PROPERTY(Joystick *activeJoystick READ activeJoystick NOTIFY activeJoystickChanged)
     Q_PROPERTY(bool activeJoystickEnabledForActiveVehicle READ activeJoystickEnabledForActiveVehicle WRITE setActiveJoystickEnabledForActiveVehicle NOTIFY activeJoystickEnabledForActiveVehicleChanged)
+    Q_PROPERTY(quint32 assignedVehicleId READ assignedVehicleId WRITE setAssignedVehicleId NOTIFY assignedVehicleChanged)
+    Q_PROPERTY(Vehicle *assignedVehicle READ assignedVehicle NOTIFY assignedVehicleChanged)
+    Q_PROPERTY(bool outputEnabled READ outputEnabled WRITE setOutputEnabled NOTIFY outputEnabledChanged)
 
     /// Number of connected joysticks
     Q_PROPERTY(int joystickCount READ joystickCount NOTIFY availableJoystickNamesChanged)
@@ -42,6 +45,12 @@ public:
     Joystick *activeJoystick();
     bool activeJoystickEnabledForActiveVehicle() const;
     void setActiveJoystickEnabledForActiveVehicle(bool enabled);
+    quint32 assignedVehicleId() const { return _assignedVehicleId; }
+    Vehicle *assignedVehicle() const;
+    bool outputEnabled() const { return _outputEnabled; }
+    void setAssignedVehicleId(quint32 vehicleId);
+    void setOutputEnabled(bool enabled);
+    bool joystickEnabledForVehicle(const Vehicle *vehicle) const;
 
     /// Get all joysticks in a linked group
     /// Returns empty list if groupId is empty or no matches found
@@ -53,6 +62,8 @@ public:
 signals:
     void activeJoystickChanged(Joystick *joystick);
     void activeJoystickEnabledForActiveVehicleChanged();
+    void assignedVehicleChanged();
+    void outputEnabledChanged();
     void availableJoystickNamesChanged();
 
 public slots:
@@ -78,9 +89,12 @@ private:
     void _setJoystickEnabledForVehicle(Vehicle *vehicle, bool enabled);
     Joystick *_findJoystickByInstanceId(int instanceId);
     void _updatePollingTimer();
+    void _startPollingForAssignedVehicle();
 
     JoystickManagerSettings *_joystickManagerSettings = nullptr;
     Joystick *_activeJoystick = nullptr;
+    quint32 _assignedVehicleId = 2;
+    bool _outputEnabled = false;
     QMap<QString, Joystick*> _name2JoystickMap;
     QTimer _pollTimer;
 };

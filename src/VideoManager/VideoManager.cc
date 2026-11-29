@@ -59,6 +59,8 @@ VideoManager::VideoManager(QObject* parent)
     , _videoSettings(SettingsManager::instance()->videoSettings())
     , _uvcCamera(new UVCCameraController(this))
     , _primaryStream(new VideoStreamController(VideoStreamController::Role::Primary, _videoSettings, this))
+    , _uavStream(new VideoStreamController(VideoStreamController::Role::Primary, _videoSettings, this))
+    , _ugvStream(new VideoStreamController(VideoStreamController::Role::Primary, _videoSettings, this))
     , _thermalStream(new VideoStreamController(VideoStreamController::Role::Thermal, _videoSettings, this))
     , _cameraSource(new VideoStreamController(VideoStreamController::Role::Camera, _videoSettings, this, _uvcCamera))
     , _sources{_primaryStream, _thermalStream, _cameraSource}
@@ -72,7 +74,14 @@ VideoManager::VideoManager(QObject* parent)
 {
     qCDebug(VideoManagerLog) << this;
 
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    _uavStream->setName(QStringLiteral("uavVideo"));
+    _uavStream->setDisplayName(QStringLiteral("UAV"));
+    _uavStream->setFixedUri(_videoSettings->uavRtspUrl()->rawValue().toString());
+    _ugvStream->setName(QStringLiteral("ugvVideo"));
+    _ugvStream->setDisplayName(QStringLiteral("UGV"));
+    _ugvStream->setFixedUri(_videoSettings->ugvRtspUrl()->rawValue().toString());
+
+    for (VideoStreamController* source : _allSources()) {
         _connectSource(source);
     }
     (void) connect(_recordingService, &VideoRecordingService::recordingChanged, this, &VideoManager::recordingChanged);
@@ -124,9 +133,14 @@ void VideoManager::_onApplicationStateChanged(Qt::ApplicationState state)
     }
     _displaySuspended = suspended;
     qCDebug(VideoManagerLog) << (suspended ? "In the background: display suspended" : "Display resumed");
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         source->setDisplaySuspended(suspended);
     }
+}
+
+QList<VideoStreamController*> VideoManager::_allSources() const
+{
+    return _sources + QList<VideoStreamController*>{_uavStream, _ugvStream};
 }
 
 void VideoManager::_connectSource(VideoStreamController* source)
@@ -143,9 +157,11 @@ void VideoManager::_connectSource(VideoStreamController* source)
                                &VideoStreamController::streamInfoChanged, &VideoStreamController::tileChanged}) {
         (void) connect(source, changed, this, &VideoManager::_updateSourceSummary);
     }
-    (void) connect(source, &VideoStreamController::errorOccurred, this, [source](const QString& message) {
+    (void) connect(source, &VideoStreamController::errorOccurred, this, [this, source](const QString& message) {
         qCWarning(VideoManagerLog) << source->name() << message;
-        QGC::showAppMessage(message);
+        if ((source != _uavStream) && (source != _ugvStream)) {
+            QGC::showAppMessage(message);
+        }
     });
 }
 
@@ -155,7 +171,7 @@ void VideoManager::_updateSourceSummary()
     VideoStreamController* measured = nullptr;
     VideoStreamController* measuredInTile = nullptr;
     bool degraded = false;
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         const VideoStreamStats stats = source->stats();
         if (source->tile()) {
             ++tileCount;
@@ -206,8 +222,10 @@ void VideoManager::_connectSettings()
     // Live: the sources resolve their config again. VideoReceiver restarts for a changed config, except for a change
     // of autoReconnect alone, which applies at once.
     const auto reconfigure = [this] {
+        _uavStream->setFixedUri(_videoSettings->uavRtspUrl()->rawValue().toString());
+        _ugvStream->setFixedUri(_videoSettings->ugvRtspUrl()->rawValue().toString());
         _updateState();
-        for (VideoStreamController* source : std::as_const(_sources)) {
+        for (VideoStreamController* source : _allSources()) {
             source->scheduleApply();
         }
     };
@@ -215,6 +233,7 @@ void VideoManager::_connectSettings()
                              _videoSettings->rtspUrl(), _videoSettings->rtspTimeout(), _videoSettings->lowLatencyMode(),
                              _videoSettings->rtpJitterLatencyMs(), _videoSettings->softwareDecoderThreads(),
                              _videoSettings->rtspAutoReconnect(), _videoSettings->disableWhenDisarmed(),
+                             _videoSettings->uavRtspUrl(), _videoSettings->ugvRtspUrl(),
                              // Which sources there are, and what the camera source plays.
                              _videoSettings->maxVideoTiles(), _videoSettings->uvcTileCamera(),
                              _videoSettings->uvcTileCameraAsMainPicture()}) {
@@ -242,7 +261,7 @@ void VideoManager::_connectSettings()
             // A receiver that is recording runs the event loop as it goes: the sources stay as they are until each has
             // let go of its own.
             const QScopedValueRollback<bool> sourcesHeld(_updatingState, true);
-            for (VideoStreamController* source : std::as_const(_sources)) {
+            for (VideoStreamController* source : _allSources()) {
                 source->setReceiver(nullptr);
             }
         }
@@ -355,7 +374,7 @@ void VideoManager::_createVideoReceivers()
     if (_cleanedUp) {
         return;
     }
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         // The camera source has its own.
         if (source->receiver()) {
             continue;
@@ -371,7 +390,7 @@ void VideoManager::_createVideoReceivers()
 
 void VideoManager::_restartSources()
 {
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         source->restart();
     }
 }
@@ -384,7 +403,7 @@ void VideoManager::cleanup()
     // Receivers must die here, not in ~VideoManager: that runs inside ~QCoreApplication, where queued events are no
     // longer delivered, so a receiver's worker thread never gets its quit task and the destructor waits forever. The
     // camera stops here too: Qt Multimedia's backend goes away with the application, before ~VideoManager.
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         source->shutDown();
     }
 }
@@ -405,7 +424,7 @@ void VideoManager::stopVideo()
 
     _videoStopped = true;
     _updateState();
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         source->stop();
     }
 }
@@ -600,6 +619,10 @@ void VideoManager::_updateStateNow()
     for (VideoStreamController* source : std::as_const(_sources)) {
         source->setEnabled(streamWanted && !_videoStopped && ((source != _thermalStream) || !cameraOnMain));
     }
+    // Fixed-role video is local to the GCS and must not depend on the inspected vehicle's armed, selected, or link
+    // state. It still follows the explicit global video stop control.
+    _uavStream->setEnabled(!_videoStopped);
+    _ugvStream->setEnabled(!_videoStopped);
     // Once the sources are enabled or not, which tells whether the one that plays a thermal stream wants it.
     _nameExtraStreams();
     // After the extra streams: they leave the display first.
@@ -817,7 +840,7 @@ void VideoManager::_followNetwork(QGCNetworkAvailabilityMonitor* network)
 
 void VideoManager::_reconnectStreams()
 {
-    for (VideoStreamController* source : std::as_const(_sources)) {
+    for (VideoStreamController* source : _allSources()) {
         source->reconnectNow();
     }
 }

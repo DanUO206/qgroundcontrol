@@ -79,6 +79,7 @@ qt_add_resources(${CMAKE_PROJECT_NAME} custom_vehicle_icon
 set(CUSTOM_QML_OVERRIDES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/CustomGuidedActionsController.qml"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewCustomLayer.qml"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewVideo.qml"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewToolStripActionList.qml"
 )
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/CustomGuidedActionsController.qml"
@@ -86,6 +87,9 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/CustomGuidedActions
 )
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewCustomLayer.qml"
     PROPERTIES QT_RESOURCE_ALIAS "QGroundControl/FlyView/FlyViewCustomLayer.qml"
+)
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewVideo.qml"
+    PROPERTIES QT_RESOURCE_ALIAS "QGroundControl/FlyView/FlyViewVideo.qml"
 )
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/FlyViewToolStripActionList.qml"
     PROPERTIES QT_RESOURCE_ALIAS "QGroundControl/FlyView/FlyViewToolStripActionList.qml"
@@ -211,6 +215,12 @@ set(CUSTOM_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MissionManager/PerimeterScanPlanCreator.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Settings/CustomSettings.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Settings/CustomSettings.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ObstacleModel.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ObstacleModel.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PositionCorrectionController.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PositionCorrectionController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/RtlAlertMonitor.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/RtlAlertMonitor.h
     PARENT_SCOPE
 )
 

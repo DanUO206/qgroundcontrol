@@ -120,6 +120,9 @@ public:
     /// The stream plays while it is enabled and configured().
     void setEnabled(bool enabled);
 
+    /// Uses a fixed URI instead of the active vehicle's advertised/manual source. An empty URI disables this source.
+    void setFixedUri(const QString& uri);
+
     bool configured() const { return _resolvedConfig().has_value(); }
 
     /// True while the source is to play its stream, which its receiver then connects to: it is enabled and
@@ -254,6 +257,7 @@ private:
     bool _hasOwnReceiver = false;
     QPointer<QGCVideoStreamInfo> _streamInfo;
     QString _camera;
+    QString _fixedUri;
     QPointer<QQuickItem> _videoOutput;
     bool _displaySuspended = false;
     /// The URI the receiver was last configured with.

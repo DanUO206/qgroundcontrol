@@ -1815,10 +1815,21 @@ QString Vehicle::vehicleClassInternalName() const
 }
 
 /// Returns the string to speak to identify the vehicle
+QString Vehicle::_vehicleRoleName() const
+{
+    if (id() == 1) {
+        return tr("UAV");
+    }
+    if (id() == 2) {
+        return tr("UGV");
+    }
+    return tr("Unknown SYSID %1").arg(id());
+}
+
 QString Vehicle::_vehicleIdSpeech()
 {
     if (MultiVehicleManager::instance()->vehicles()->count() > 1) {
-        return tr("Vehicle %1 ").arg(id());
+        return _vehicleRoleName() + QLatin1Char(' ');
     } else {
         return QString();
     }
@@ -3563,7 +3574,7 @@ void Vehicle::_errorMessageReceived(QString message)
     QString vehicleIdPrefix;
 
     if (MultiVehicleManager::instance()->vehicles()->count() > 1) {
-        vehicleIdPrefix = tr("Vehicle %1: ").arg(id());
+        vehicleIdPrefix = _vehicleRoleName() + QStringLiteral(": ");
     }
     QGC::showCriticalVehicleMessage(vehicleIdPrefix + message);
 }

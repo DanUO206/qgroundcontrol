@@ -26,9 +26,8 @@ public:
 
     /// This custom build has it's own custom instrument panel. Don't show regular one.
     bool showInstrumentPanel() const final { return false; }
-    /// This custom build does not support conecting multiple vehicles to it.
-    /// This in turn simplifies various parts of the QGC ui.
-    bool showMultiVehicleList() const final { return false; }
+    /// Keep the upstream multi-vehicle selector visible for the fixed UAV/UGV team.
+    bool showMultiVehicleList() const final { return true; }
 };
 
 /*===========================================================================*/

@@ -111,7 +111,11 @@ Item {
 
     readonly property int customActionStart:                10000 // Custom actions ids should start here so that they don't collide with the built in actions
 
-    property var    _activeVehicle:             QGroundControl.multiVehicleManager.activeVehicle
+    // The regular Fly View follows the inspected vehicle. Custom operational
+    // panels can provide an explicit target while keeping inspection state
+    // and joystick authority independent.
+    property var    targetVehicle:              null
+    property var    _activeVehicle:             targetVehicle ? targetVehicle : QGroundControl.multiVehicleManager.activeVehicle
     property var    _flyViewSettings:           QGroundControl.settingsManager.flyViewSettings
     property var    _unitsConversion:           QGroundControl.unitsConversion
     property var    _readiness:                 _activeVehicle ? _activeVehicle.readiness : null
@@ -248,6 +252,7 @@ Item {
     }
 
     on_ActiveVehicleChanged: _outputState()
+    onTargetVehicleChanged: _outputState()
 
     Component.onCompleted:              _outputState()
     on_VehicleArmedChanged:             _outputState()

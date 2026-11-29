@@ -780,7 +780,7 @@ void Joystick::_handleButtons()
             qCWarning(JoystickLog) << "Internal Error: No vehicle for joystick!";
             return;
         }
-        if (!_joystickManager->activeJoystickEnabledForActiveVehicle()) {
+        if (!_joystickManager->joystickEnabledForVehicle(vehicle)) {
             qCWarning(JoystickLog) << "Internal Error: Joystick not enabled for vehicle!";
             return;
         }
@@ -964,7 +964,7 @@ void Joystick::_handleAxis()
             qCWarning(JoystickLog) << "Internal Error: No vehicle for joystick!";
             return;
         }
-        if (!_joystickManager->activeJoystickEnabledForActiveVehicle()) {
+        if (!_joystickManager->joystickEnabledForVehicle(vehicle)) {
             qCWarning(JoystickLog) << "Internal Error: Joystick not enabled for vehicle!";
             return;
         }
@@ -1600,7 +1600,7 @@ void Joystick::_executeButtonAction(const QString &action, const ButtonEvent_t b
         qCWarning(JoystickLog) << "Internal Error: No vehicle for joystick!";
         return;
     }
-    if (!_joystickManager->activeJoystickEnabledForActiveVehicle()) {
+    if (!_joystickManager->joystickEnabledForVehicle(vehicle)) {
         qCWarning(JoystickLog) << "Internal Error: Joystick not enabled for vehicle!";
         return;
     }

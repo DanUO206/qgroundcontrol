@@ -11,6 +11,10 @@ class MultiVehicleManagerTest : public VehicleTest
 {
     Q_OBJECT
 
+protected slots:
+    void init() override;
+
 private slots:
     void _testDuplicateAllLinksRemoved();
+    void _testRoleVehiclesUseExplicitSystemIds();
 };

@@ -271,8 +271,9 @@ QMap<QString, Joystick*> JoystickSDL::discover()
 
         QList<int> gamepadAxes;
         QSet<int> joyAxesMappedToGamepad;
+        const bool isGameController = false;
 
-        if (SDL_IsGamepad(jid)) {
+        if (isGameController) {
             auto tmpGamepad = SDL_OpenGamepad(jid);
             if (!tmpGamepad) {
                 qCWarning(JoystickSDLLog) << "Failed to open gamepad" << jid << SDL_GetError();

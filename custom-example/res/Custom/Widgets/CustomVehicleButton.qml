@@ -56,7 +56,11 @@ Button {
             id:                     _infoCol
             spacing:                ScreenTools.defaultFontPixelHeight * 0.25
             QGCLabel {
-                text:               qsTr("Vehicle ") + (vehicle ? vehicle.id : qsTr("None"))
+                text:               vehicle
+                                    ? (vehicle.id === 1 ? qsTr("UAV")
+                                       : vehicle.id === 2 ? qsTr("UGV")
+                                       : qsTr("Unknown SYSID %1").arg(vehicle.id))
+                                    : qsTr("None")
                 font.bold:          true
                 color:              button.checked ? qgcPal.accentText : qgcPal.textPrimary
             }

@@ -79,6 +79,11 @@ void MultiVehicleManager::_vehicleHeartbeatInfo(LinkInterface* link, quint32 veh
         return;
     }
 
+    if ((vehicleId != 1) && (vehicleId != 2)) {
+        qCDebug(MultiVehicleManagerLog) << "Ignoring vehicle outside the DuoGCS team" << vehicleId;
+        return;
+    }
+
     // When you flash a new ArduCopter it does not set a FRAME_CLASS for some reason. This is the only ArduPilot variant which
     // works this way. Because of this the vehicle type is not known at first connection. In order to make QGC work reasonably
     // we assume ArduCopter for this case.
@@ -128,11 +133,18 @@ void MultiVehicleManager::_vehicleHeartbeatInfo(LinkInterface* link, quint32 veh
     SettingsManager::instance()->firmwareUpgradeSettings()->defaultFirmwareType()->setRawValue(vehicleFirmwareType);
 
     emit vehicleAdded(vehicle);
+    if (vehicleId == 1) {
+        emit uavVehicleChanged(vehicle);
+    } else if (vehicleId == 2) {
+        emit ugvVehicleChanged(vehicle);
+    }
 
-    if (_vehicles->count() > 1) {
+    if ((_operatorSelectedVehicleId != 0) && (_operatorSelectedVehicleId != vehicleId)) {
         QGC::showAppMessage(tr("Connected to Vehicle %1").arg(vehicleId));
+    } else if ((vehicleId == 2) || !_activeVehicle) {
+        _setActiveVehicleDeferred(vehicle, false);
     } else {
-        setActiveVehicle(vehicle);
+        QGC::showAppMessage(tr("Connected to Vehicle %1").arg(vehicleId));
     }
 
 #if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
@@ -166,11 +178,21 @@ void MultiVehicleManager::_deleteVehiclePhase1(Vehicle *vehicle)
         return;
     }
 
-    deselectVehicle(vehicle->id());
+    const quint32 vehicleId = vehicle->id();
+    if (_operatorSelectedVehicleId == vehicleId) {
+        _operatorSelectedVehicleId = 0;
+    }
+
+    deselectVehicle(vehicleId);
 
     _setActiveVehicleAvailable(false);
     _setParameterReadyVehicleAvailable(false);
     emit vehicleRemoved(vehicle);
+    if (vehicleId == 1) {
+        emit uavVehicleChanged(nullptr);
+    } else if (vehicleId == 2) {
+        emit ugvVehicleChanged(nullptr);
+    }
 
 #if defined(Q_OS_ANDROID) || defined (Q_OS_IOS)
     if (_vehicles->count() == 0) {
@@ -202,9 +224,9 @@ void MultiVehicleManager::_deleteVehiclePhase2(Vehicle *vehicle)
     /// Qml has been notified of vehicle about to go away and should be disconnected from it by now.
     /// This means we can now clear the active vehicle property and delete the Vehicle for real.
 
-    Vehicle *newActiveVehicle = nullptr;
-    if (_vehicles->count() > 0) {
-        newActiveVehicle = qobject_cast<Vehicle*>(_vehicles->get(0));
+    Vehicle *newActiveVehicle = ugvVehicle();
+    if (!newActiveVehicle) {
+        newActiveVehicle = uavVehicle();
     }
 
     _setActiveVehicle(newActiveVehicle);
@@ -223,6 +245,16 @@ void MultiVehicleManager::setActiveVehicle(Vehicle *vehicle)
 {
     qCDebug(MultiVehicleManagerLog) << Q_FUNC_INFO << vehicle;
 
+    _operatorSelectedVehicleId = vehicle ? vehicle->id() : 0;
+    _setActiveVehicleDeferred(vehicle, true);
+}
+
+void MultiVehicleManager::_setActiveVehicleDeferred(Vehicle *vehicle, bool operatorSelection)
+{
+    if (operatorSelection) {
+        _operatorSelectedVehicleId = vehicle ? vehicle->id() : 0;
+    }
+
     if (vehicle != _activeVehicle) {
         if (_activeVehicle) {
             // The sequence of signals is very important in order to not leave Qml elements connected
@@ -238,6 +270,22 @@ void MultiVehicleManager::setActiveVehicle(Vehicle *vehicle)
             _setActiveVehiclePhase2(vehicle);
         });
     }
+}
+
+void MultiVehicleManager::selectTeamVehicle(quint32 vehicleId)
+{
+    if ((vehicleId != 1) && (vehicleId != 2)) {
+        qCWarning(MultiVehicleManagerLog) << "Cannot select vehicle outside the DuoGCS team" << vehicleId;
+        return;
+    }
+
+    Vehicle *const vehicle = getVehicleById(vehicleId);
+    if (!vehicle) {
+        qCWarning(MultiVehicleManagerLog) << "Cannot select unavailable team vehicle" << vehicleId;
+        return;
+    }
+
+    setActiveVehicle(vehicle);
 }
 
 void MultiVehicleManager::_setActiveVehiclePhase2(Vehicle *vehicle)

@@ -36,7 +36,7 @@ RowLayout {
         }
 
         QGCLabel {
-            text:               _activeVehicle ? qsTr("Vehicle") + " " + _activeVehicle.id : qsTr("N/A")
+            text:               _activeVehicle ? vehicleRoleName(_activeVehicle) : qsTr("N/A")
             font.pointSize:     ScreenTools.mediumFontPointSize
             Layout.alignment:   Qt.AlignCenter
 
@@ -61,12 +61,11 @@ RowLayout {
                         model: _vehicleModel
 
                         QGCButton {
-                            text:               modelData
+                            text:               modelData.label
                             Layout.fillWidth:   true
 
                             onClicked: {
-                                var vehicleId = modelData.split(" ")[1]
-                                var vehicle = QGroundControl.multiVehicleManager.getVehicleById(vehicleId)
+                                var vehicle = QGroundControl.multiVehicleManager.getVehicleById(modelData.id)
                                 QGroundControl.multiVehicleManager.activeVehicle = vehicle
                                 mainWindow.closeIndicatorDrawer()
                             }
@@ -97,9 +96,22 @@ RowLayout {
         if (_multipleVehicles) {
             for (var i = 0; i < QGroundControl.multiVehicleManager.vehicles.count; i++) {
                 var vehicle = QGroundControl.multiVehicleManager.vehicles.get(i)
-                newModel.push(qsTr("Vehicle") + " " + vehicle.id)
+                newModel.push({ id: vehicle.id, label: vehicleRoleName(vehicle) })
             }
         }
         _vehicleModel = newModel
+    }
+
+    function vehicleRoleName(vehicle) {
+        if (!vehicle) {
+            return qsTr("N/A")
+        }
+        if (vehicle.id === 1) {
+            return qsTr("UAV")
+        }
+        if (vehicle.id === 2) {
+            return qsTr("UGV")
+        }
+        return qsTr("Unknown SYSID %1").arg(vehicle.id)
     }
 }

@@ -24,6 +24,8 @@ public:
     DEFINE_SETTINGFACT(udpUrl)
     DEFINE_SETTINGFACT(tcpUrl)
     DEFINE_SETTINGFACT(rtspUrl)
+    DEFINE_SETTINGFACT(uavRtspUrl)
+    DEFINE_SETTINGFACT(ugvRtspUrl)
     /// The ratio the configured video source is stretched to (aspectRatioOf()), or Auto for the video's own.
     DEFINE_SETTINGFACT(forcedAspectRatio)
     DEFINE_SETTINGFACT(videoFit)

@@ -54,6 +54,9 @@ class VideoManager : public QObject
     Q_PROPERTY(QQmlListProperty<VideoStreamController> sources READ sources NOTIFY sourcesChanged FINAL)
     /// The source of the vehicle's current stream, or of the stream the settings configure. Never null.
     Q_PROPERTY(VideoStreamController* primaryStream READ primaryStream NOTIFY primaryStreamChanged FINAL)
+    /// Independent fixed-role sources. They do not follow the inspected vehicle or its camera advertisements.
+    Q_PROPERTY(VideoStreamController* uavStream READ uavStream CONSTANT FINAL)
+    Q_PROPERTY(VideoStreamController* ugvStream READ ugvStream CONSTANT FINAL)
     Q_PROPERTY(VideoStreamController* thermalStream READ thermalStream CONSTANT FINAL)
     /// The source of the main picture: the USB camera while isUvc, else the primary stream. Never null.
     Q_PROPERTY(VideoStreamController* mainSource READ mainSource NOTIFY mainSourceChanged FINAL)
@@ -141,6 +144,10 @@ public:
     QQmlListProperty<VideoStreamController> sources();
 
     VideoStreamController* primaryStream() const { return _primaryStream; }
+
+    VideoStreamController* uavStream() const { return _uavStream; }
+
+    VideoStreamController* ugvStream() const { return _ugvStream; }
 
     VideoStreamController* thermalStream() const { return _thermalStream; }
 
@@ -242,6 +249,7 @@ private:
     /// started again since.
     bool _disabledWhileDisarmed() const;
     void _connectSource(VideoStreamController* source);
+    QList<VideoStreamController*> _allSources() const;
     /// In the background (hidden or suspended) no stream is displayed, so none is decoded for display.
     void _onApplicationStateChanged(Qt::ApplicationState state);
     /// Recomputes what the sources amount to together: tileCount, measuredSource and degraded.
@@ -259,6 +267,8 @@ private:
     /// The camera source's receiver.
     UVCCameraController* const _uvcCamera;
     VideoStreamController* _primaryStream;
+    VideoStreamController* const _uavStream;
+    VideoStreamController* const _ugvStream;
     VideoStreamController* const _thermalStream;
     VideoStreamController* const _cameraSource;
     /// The sources of the streams in tiles, in the tiles' order.

@@ -274,6 +274,16 @@ void VideoStreamController::setEnabled(bool enabled)
     }
 }
 
+void VideoStreamController::setFixedUri(const QString& uri)
+{
+    if (uri == _fixedUri) {
+        return;
+    }
+
+    _fixedUri = uri;
+    scheduleApply();
+}
+
 std::optional<VideoReceiver::Config> VideoStreamController::_resolvedConfig() const
 {
     if (_role == Role::Camera) {
@@ -283,6 +293,9 @@ std::optional<VideoReceiver::Config> VideoStreamController::_resolvedConfig() co
         VideoReceiver::Config config;
         config.uri = _camera;
         return config;
+    }
+    if (!_fixedUri.isEmpty()) {
+        return VideoStreamResolver::resolveUri(VideoStreamResolver::snapshot(_videoSettings), _fixedUri);
     }
     return VideoStreamResolver::resolve(VideoStreamResolver::snapshot(_videoSettings), _streamInfo, _role);
 }

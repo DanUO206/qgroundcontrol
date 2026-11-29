@@ -41,19 +41,15 @@ JoystickManager::JoystickManager(QObject *parent)
 
     (void) connect(_joystickManagerSettings->joystickEnabledVehiclesIds(), &Fact::rawValueChanged, this, [this](const QVariant &value) {
         Q_UNUSED(value);
-        auto multiVehicleManager = MultiVehicleManager::instance();
-        auto activeVehicle = multiVehicleManager->activeVehicle();
-        if (activeVehicle && _activeJoystick) {
-            if (_joystickEnabledForVehicle(activeVehicle)) {
-                _activeJoystick->_startPollingForActiveVehicle();
-            } else {
-                _activeJoystick->_stopAllPollingForVehicle();
-            }
-        }
         emit activeJoystickEnabledForActiveVehicleChanged();
     });
 
     (void) connect(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged, this, &JoystickManager::_activeVehicleChanged);
+    (void) connect(MultiVehicleManager::instance(), &MultiVehicleManager::vehicleRemoved, this, [this](Vehicle *vehicle) {
+        if (vehicle && (vehicle->id() == _assignedVehicleId)) {
+            setOutputEnabled(false);
+        }
+    });
 
 #ifdef Q_OS_ANDROID
     // Re-scan for joysticks when app resumes - devices may have connected/disconnected while backgrounded
@@ -171,18 +167,89 @@ Joystick *JoystickManager::activeJoystick()
 bool JoystickManager::activeJoystickEnabledForActiveVehicle() const
 {
     Vehicle *activeVehicle = MultiVehicleManager::instance()->activeVehicle();
-    if (!activeVehicle || !_activeJoystick) {
-        return false;
-    }
-    return _joystickEnabledForVehicle(activeVehicle);
+    return joystickEnabledForVehicle(activeVehicle);
 }
 
 void JoystickManager::setActiveJoystickEnabledForActiveVehicle(bool enabled)
 {
     Vehicle *activeVehicle = MultiVehicleManager::instance()->activeVehicle();
-    if (activeVehicle) {
-        _setJoystickEnabledForVehicle(activeVehicle, enabled);
+    if (!activeVehicle || (activeVehicle->id() != _assignedVehicleId)) {
+        qCWarning(JoystickManagerLog) << "Joystick authority is assigned to SYSID" << _assignedVehicleId
+                                      << "and cannot be changed through vehicle inspection";
+        return;
     }
+    setOutputEnabled(enabled);
+}
+
+Vehicle *JoystickManager::assignedVehicle() const
+{
+    return MultiVehicleManager::instance()->getVehicleById(_assignedVehicleId);
+}
+
+void JoystickManager::setAssignedVehicleId(quint32 vehicleId)
+{
+    if ((vehicleId != 1) && (vehicleId != 2)) {
+        qCWarning(JoystickManagerLog) << "Cannot assign joystick authority outside the DuoGCS team" << vehicleId;
+        return;
+    }
+    if (vehicleId == _assignedVehicleId) {
+        return;
+    }
+
+    setOutputEnabled(false);
+    _assignedVehicleId = vehicleId;
+    emit assignedVehicleChanged();
+    emit activeJoystickEnabledForActiveVehicleChanged();
+}
+
+void JoystickManager::setOutputEnabled(bool enabled)
+{
+    if (enabled == _outputEnabled) {
+        return;
+    }
+
+    if (enabled && !assignedVehicle()) {
+        qCWarning(JoystickManagerLog) << "Cannot enable joystick output without the assigned vehicle" << _assignedVehicleId;
+        return;
+    }
+
+    if (!enabled && _activeJoystick) {
+        _activeJoystick->_stopAllPollingForVehicle();
+    }
+
+    _outputEnabled = enabled;
+    if (_outputEnabled) {
+        _startPollingForAssignedVehicle();
+    }
+
+    emit outputEnabledChanged();
+    emit activeJoystickEnabledForActiveVehicleChanged();
+}
+
+bool JoystickManager::joystickEnabledForVehicle(const Vehicle *vehicle) const
+{
+    return _outputEnabled && vehicle && (vehicle->id() == _assignedVehicleId) && (_activeJoystick != nullptr);
+}
+
+void JoystickManager::_startPollingForAssignedVehicle()
+{
+    if (!_outputEnabled || !_activeJoystick) {
+        return;
+    }
+
+    Vehicle *const vehicle = assignedVehicle();
+    if (!vehicle) {
+        return;
+    }
+
+    if (_activeJoystick->requiresCalibration()) {
+        qCWarning(JoystickManagerLog) << "Assigned joystick is not calibrated; output remains disabled";
+        _outputEnabled = false;
+        emit outputEnabledChanged();
+        return;
+    }
+
+    _activeJoystick->_startPollingForVehicle(*vehicle);
 }
 
 void JoystickManager::_setActiveJoystick(Joystick *newActiveJoystick)
@@ -198,7 +265,7 @@ void JoystickManager::_setActiveJoystick(Joystick *newActiveJoystick)
 
     // Cleanup old active joystick
     if (_activeJoystick) {
-        _activeJoystick->_stopAllPollingForVehicle();
+        setOutputEnabled(false);
         _activeJoystick = nullptr;
         emit activeJoystickChanged(nullptr);
     }
@@ -208,17 +275,7 @@ void JoystickManager::_setActiveJoystick(Joystick *newActiveJoystick)
 
         _activeJoystick = newActiveJoystick;
 
-        auto multiVehicleManager = MultiVehicleManager::instance();
-        auto activeVehicle = multiVehicleManager->activeVehicle();
-
-        if (activeVehicle) {
-            if (_activeJoystick->requiresCalibration() && _joystickEnabledForVehicle(activeVehicle)) {
-                qCWarning(JoystickManagerLog) << "Active joystick not calibrated but enabled, cannot start polling for active vehicle. Setting joystick for vehicle to disabled.";
-                setActiveJoystickEnabledForActiveVehicle(false);
-            } else if (_joystickEnabledForVehicle(activeVehicle)) {
-                _activeJoystick->_startPollingForActiveVehicle();
-            }
-        }
+        _startPollingForAssignedVehicle();
 
         emit activeJoystickChanged(_activeJoystick);
         emit activeJoystickEnabledForActiveVehicleChanged();
@@ -237,32 +294,24 @@ void JoystickManager::_setActiveJoystickByName(const QString &name)
 
 void JoystickManager::_activeVehicleChanged(Vehicle *activeVehicle)
 {
-    if (!_activeJoystick) {
-        return;
-    }
-
-    _activeJoystick->_stopAllPollingForVehicle();
-
-    if (activeVehicle && _joystickEnabledForVehicle(activeVehicle)) {
-        if (!_activeJoystick->settings()->calibrated()->rawValue().toBool()) {
-            qCWarning(JoystickManagerLog) << "Active joystick not calibrated but enabled, cannot start polling for active vehicle. Setting joystick to disabled.";
-            setActiveJoystickEnabledForActiveVehicle(false);
-            return;
-        }
-        _activeJoystick->_startPollingForActiveVehicle();
-    }
-
+    Q_UNUSED(activeVehicle);
     emit activeJoystickEnabledForActiveVehicleChanged();
 }
 
 bool JoystickManager::_joystickEnabledForVehicle(Vehicle *vehicle) const
 {
+    if (!vehicle) {
+        return false;
+    }
     const QStringList vehicleIds = _joystickManagerSettings->joystickEnabledVehiclesIds()->rawValue().toString().split(",", Qt::SkipEmptyParts);
     return vehicleIds.contains(QString::number(vehicle->id()));
 }
 
 void JoystickManager::_setJoystickEnabledForVehicle(Vehicle *vehicle, bool enabled)
 {
+    if (!vehicle) {
+        return;
+    }
     QStringList vehicleIds = _joystickManagerSettings->joystickEnabledVehiclesIds()->rawValue().toString().split(",", Qt::SkipEmptyParts);
     const QString vehicleIdStr = QString::number(vehicle->id());
 

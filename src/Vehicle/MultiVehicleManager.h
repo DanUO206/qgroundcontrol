@@ -19,6 +19,8 @@ class MultiVehicleManager : public QObject
     Q_PROPERTY(bool                 activeVehicleAvailable          READ activeVehicleAvailable                                             NOTIFY activeVehicleAvailableChanged)
     Q_PROPERTY(bool                 parameterReadyVehicleAvailable  READ parameterReadyVehicleAvailable                                     NOTIFY parameterReadyVehicleAvailableChanged)
     Q_PROPERTY(Vehicle              *activeVehicle                  READ activeVehicle                      WRITE setActiveVehicle          NOTIFY activeVehicleChanged)
+    Q_PROPERTY(Vehicle              *uavVehicle                     READ uavVehicle                                                        NOTIFY uavVehicleChanged)
+    Q_PROPERTY(Vehicle              *ugvVehicle                     READ ugvVehicle                                                        NOTIFY ugvVehicleChanged)
     Q_PROPERTY(QmlObjectListModel   *vehicles                       READ vehicles                                                           CONSTANT)
     Q_PROPERTY(QmlObjectListModel   *selectedVehicles               READ selectedVehicles                                                   CONSTANT)
     Q_PROPERTY(Vehicle              *offlineEditingVehicle          READ offlineEditingVehicle                                              CONSTANT)
@@ -31,6 +33,7 @@ public:
 
     void init();
     Q_INVOKABLE Vehicle* getVehicleById(quint32 vehicleId) const;
+    Q_INVOKABLE void selectTeamVehicle(quint32 vehicleId);
     Q_INVOKABLE void selectVehicle(quint32 vehicleId);
     Q_INVOKABLE void deselectVehicle(quint32 vehicleId);
     Q_INVOKABLE void    deselectAllVehicles();
@@ -38,6 +41,8 @@ public:
     QmlObjectListModel *selectedVehicles() const { return _selectedVehicles; }
     Vehicle *offlineEditingVehicle() const { return _offlineEditingVehicle; }
     Vehicle *activeVehicle() const { return _activeVehicle; }
+    Vehicle *uavVehicle() const { return getVehicleById(1); }
+    Vehicle *ugvVehicle() const { return getVehicleById(2); }
     void setActiveVehicle(Vehicle *vehicle);
     bool activeVehicleAvailable() const { return _activeVehicleAvailable; }
     bool parameterReadyVehicleAvailable() const { return _parameterReadyVehicleAvailable; }
@@ -48,6 +53,8 @@ signals:
     void activeVehicleAvailableChanged(bool activeVehicleAvailable);
     void parameterReadyVehicleAvailableChanged(bool parameterReadyVehicleAvailable);
     void activeVehicleChanged(Vehicle *activeVehicle);
+    void uavVehicleChanged(Vehicle *uavVehicle);
+    void ugvVehicleChanged(Vehicle *ugvVehicle);
 
 private slots:
     void _deleteVehiclePhase1(Vehicle *vehicle); /// This slot is connected to the Vehicle::allLinksDestroyed signal such that the Vehicle is deleted and all other right things happen when the Vehicle goes away.
@@ -64,6 +71,7 @@ private:
     void _setActiveVehicle(Vehicle *vehicle);
     void _setActiveVehicleAvailable(bool activeVehicleAvailable);
     void _setParameterReadyVehicleAvailable(bool parametersReady);
+    void _setActiveVehicleDeferred(Vehicle *vehicle, bool operatorSelection);
 
     QTimer *_gcsHeartbeatTimer = nullptr;           ///< Timer to emit heartbeats
     QmlObjectListModel *_vehicles = nullptr;
@@ -72,6 +80,7 @@ private:
     bool _activeVehicleAvailable = false;           ///< true: An active vehicle is available
     bool _parameterReadyVehicleAvailable = false;   ///< true: An active vehicle with ready parameters is available
     Vehicle *_activeVehicle = nullptr;              ///< Currently active vehicle from a ui perspective
+    quint32 _operatorSelectedVehicleId = 0;         ///< Explicit selection; zero means use the fixed UGV default.
     QList<quint32> _ignoreVehicleIds;               ///< List of vehicle id for which we ignore further communication
     bool _initialized = false;
 

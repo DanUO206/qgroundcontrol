@@ -30,6 +30,24 @@
             "keywords": "rtsp,video url,stream url"
         },
         {
+            "name": "uavRtspUrl",
+            "shortDesc": "RTSP URL for the fixed UAV video receiver.",
+            "longDesc": "Independent RTSP source for SYSID 1. Leave empty to disable the UAV video receiver.",
+            "type": "string",
+            "default": "",
+            "label": "UAV RTSP URL",
+            "keywords": "uav,rtsp,video url,stream url"
+        },
+        {
+            "name": "ugvRtspUrl",
+            "shortDesc": "RTSP URL for the fixed UGV video receiver.",
+            "longDesc": "Independent RTSP source for SYSID 2. Leave empty to disable the UGV video receiver.",
+            "type": "string",
+            "default": "",
+            "label": "UGV RTSP URL",
+            "keywords": "ugv,rtsp,video url,stream url"
+        },
+        {
             "name": "tcpUrl",
             "shortDesc": "Network address and port for TCP video stream (e.g. 192.168.143.200:3001).",
             "longDesc": "TCP url address and port to bind to for video stream. Example: 192.168.143.200:3001",

@@ -109,7 +109,11 @@ MapQuickItem {
             anchors.top:                parent.bottom
             anchors.horizontalCenter:   parent.horizontalCenter
             map:                        _map
-            text:                       visible && vehicle ? qsTr("Vehicle %1").arg(vehicle.id) : ""
+            text:                       visible && vehicle
+                                        ? (vehicle.id === 1 ? qsTr("UAV")
+                                           : vehicle.id === 2 ? qsTr("UGV")
+                                           : qsTr("Unknown SYSID %1").arg(vehicle.id))
+                                        : ""
             font.pointSize:             ScreenTools.smallFontPointSize
             visible:                    _multiVehicle
         }

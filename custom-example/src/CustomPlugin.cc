@@ -1,7 +1,10 @@
 #include "CustomPlugin.h"
 #include "CustomSettings.h"
+#include "ObstacleModel.h"
+#include "PositionCorrectionController.h"
 #include "PerimeterScanComplexItem.h"
 #include "PerimeterScanPlanCreator.h"
+#include "RtlAlertMonitor.h"
 #include "QGCLoggingCategory.h"
 #include "QGCPalette.h"
 #include "QGCMAVLink.h"
@@ -11,6 +14,7 @@
 #include <QtCore/QApplicationStatic>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlFile>
+#include <QtQml/qqml.h>
 
 QGC_LOGGING_CATEGORY(CustomLog, "Custom.CustomPlugin")
 
@@ -37,6 +41,10 @@ CustomPlugin::CustomPlugin(QObject *parent)
     , _options(new CustomOptions(this, this))
 {
     qCDebug(CustomLog) << this;
+
+    qmlRegisterSingletonInstance("DuoGCS", 1, 0, "ObstacleModel", ObstacleModel::instance());
+    qmlRegisterSingletonInstance("DuoGCS", 1, 0, "RtlAlertMonitor", RtlAlertMonitor::instance());
+    qmlRegisterSingletonInstance("DuoGCS", 1, 0, "PositionCorrectionController", PositionCorrectionController::instance());
 
     _showAdvancedUI = false;
     (void) connect(this, &QGCCorePlugin::showAdvancedUIChanged, this, &CustomPlugin::_advancedChanged);

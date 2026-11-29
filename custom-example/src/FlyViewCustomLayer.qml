@@ -1,231 +1,620 @@
+import QtLocation
+import QtPositioning
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+import DuoGCS 1.0
 import QGroundControl
 import QGroundControl.Controls
-import Custom.Widgets
+import QGroundControl.FlyView
+import QGroundControl.VideoManager
 
 Item {
-    property var occluders      // FlyViewOccluders: where the upstream widgets are, use these to position your controls
-    property var mapControl
+    id: root
 
-    // Rects of the controls in this layer which cover the map, so the map keeps the vehicle out from under them
+    property var occluders
+    property var mapControl
     property var customOccluders: [
-        exampleRectangle.visible ? Qt.rect(exampleRectangle.x, exampleRectangle.y, exampleRectangle.width, exampleRectangle.height) : Qt.rect(0, 0, 0, 0),
-        Qt.rect(compassBar.x, headingIndicator.y, compassBar.width, compassArrowIndicator.y + compassArrowIndicator.height - headingIndicator.y),
-        Qt.rect(compassBackground.x, attitudeIndicator.y, attitudeIndicator.x + attitudeIndicator.width - compassBackground.x, attitudeIndicator.height)
+        Qt.rect(dualVideoPanel.x, dualVideoPanel.y, dualVideoPanel.width, dualVideoPanel.height + videoDivider.height),
+        rtlBanner.visible ? Qt.rect(rtlBanner.x, rtlBanner.y, rtlBanner.width, rtlBanner.height) : Qt.rect(0, 0, 0, 0)
     ]
 
-    readonly property string noGPS:         qsTr("NO GPS")
-    readonly property real   indicatorValueWidth:   ScreenTools.defaultFontPixelWidth * 7
+    property var _uav: QGroundControl.multiVehicleManager.uavVehicle
+    property var _ugv: QGroundControl.multiVehicleManager.ugvVehicle
+    property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
+    property var _joystickManager: QGroundControl.joystickManager
+    property string _editingId: ""
+    property real _pendingLatitude: 0
+    property real _pendingLongitude: 0
+    property var _pendingFixVehicle: null
+    property string _pendingFixRole: ""
+    property int _pendingFixSystemId: 0
+    property real _videoFraction: 0.42
+    readonly property real _dividerHeight: ScreenTools.defaultFontPixelHeight * 1.25
+    readonly property real _minVideoHeight: ScreenTools.defaultFontPixelHeight * 16
+    readonly property real _minMapHeight: ScreenTools.defaultFontPixelHeight * 12
+    readonly property real _preferredVideoHeight: Math.max(_minVideoHeight, root.width * 0.5 * 0.75)
 
-    property var    _activeVehicle:         QGroundControl.multiVehicleManager.activeVehicle
-    property real   _indicatorDiameter:     ScreenTools.defaultFontPixelWidth * 18
-    property real   _indicatorsHeight:      ScreenTools.defaultFontPixelHeight
-    property var    _sepColor:              qgcPal.globalTheme === QGCPalette.Light ? Qt.rgba(0,0,0,0.5) : Qt.rgba(1,1,1,0.5)
-    property color  _indicatorsColor:       qgcPal.textPrimary
-    property bool   _isVehicleGps:          _activeVehicle ? _activeVehicle.gps.count.rawValue > 1 && _activeVehicle.gps.hdop.rawValue < 1.4 : false
-    property string _altitude:              _activeVehicle ? (isNaN(_activeVehicle.altitudeRelative.value) ? "0.0" : _activeVehicle.altitudeRelative.value.toFixed(1)) + ' ' + _activeVehicle.altitudeRelative.units : "0.0"
-    property string _distanceStr:           isNaN(_distance) ? "0" : _distance.toFixed(0) + ' ' + QGroundControl.unitsConversion.appSettingsHorizontalDistanceUnitsString
-    property real   _heading:               _activeVehicle   ? _activeVehicle.heading.rawValue : 0
-    property real   _distance:              _activeVehicle ? _activeVehicle.distanceToHome.rawValue : 0
-    property string _messageTitle:          ""
-    property string _messageText:           ""
-    property real   _toolsMargin:           ScreenTools.defaultFontPixelWidth * 0.75
-
-    function secondsToHHMMSS(timeS) {
-        var sec_num = parseInt(timeS, 10);
-        var hours   = Math.floor(sec_num / 3600);
-        var minutes = Math.floor((sec_num - (hours * 3600)) / 60);
-        var seconds = sec_num - (hours * 3600) - (minutes * 60);
-        if (hours   < 10) {hours   = "0"+hours;}
-        if (minutes < 10) {minutes = "0"+minutes;}
-        if (seconds < 10) {seconds = "0"+seconds;}
-        return hours+':'+minutes+':'+seconds;
+    function _restoreVideoSplit() {
+        const savedValue = QGroundControl.loadGlobalSetting("DuoGCSVideoMapSplit", "")
+        const savedFraction = savedValue === "" && root.height > 0
+                              ? _preferredVideoHeight / root.height : Number(savedValue)
+        if (isFinite(savedFraction)) {
+            _videoFraction = Math.max(0.24, Math.min(0.68, savedFraction))
+        }
     }
 
-    // This is an example of how you can use the upstream occluders to position an element on the custom fly view layer
-    // - we position the element below the toolstrip and size it to the same width
-    // - we keep the element above the PiP view and virtual joystick if they are shown
-    // - we add the element to customOccluders so that the map will recenter if the vehicle flies behind this element
+    function _setVideoPanelHeight(videoHeight, persist) {
+        const availableHeight = Math.max(_minVideoHeight, root.height - _dividerHeight - _minMapHeight)
+        const clampedHeight = Math.max(_minVideoHeight, Math.min(availableHeight, videoHeight))
+        if (root.height > 0) {
+            _videoFraction = clampedHeight / root.height
+            if (persist) {
+                QGroundControl.saveGlobalSetting("DuoGCSVideoMapSplit", String(_videoFraction))
+            }
+        }
+    }
+
+    Component.onCompleted: _restoreVideoSplit()
+
+    function _coordinateAt(x, y) {
+        if (!root.mapControl) {
+            return QtPositioning.coordinate()
+        }
+        const mapPoint = root.mapControl.mapFromItem(root, x, y)
+        return root.mapControl.toCoordinate(mapPoint, false)
+    }
+
+    function _vehicleRole(vehicle) {
+        if (!vehicle) {
+            return qsTr("vehicle")
+        }
+        if (vehicle.id === 1) {
+            return qsTr("UAV")
+        }
+        if (vehicle.id === 2) {
+            return qsTr("UGV")
+        }
+        return qsTr("Unknown SYSID %1").arg(vehicle.id)
+    }
+
     Rectangle {
-        id: exampleRectangle
-        visible: false // to see this example, set this to true. To view occluders, enable the occluder viewer in FlyView.qml
+        id: dualVideoPanel
         anchors.left: parent.left
+        anchors.right: parent.right
         anchors.top: parent.top
-        anchors.bottom: parent.bottom
-        anchors.topMargin: occluders.toolStrip.y + occluders.toolStrip.height + _toolsMargin
-        anchors.bottomMargin: parent.height - Math.min(occluders.pipView.y, occluders.virtualJoystickLeft.y) + _toolsMargin
-        anchors.leftMargin: _toolsMargin
-        width: occluders.toolStrip.width - _toolsMargin
-        color: 'red'
-    }
+        height: Math.max(root._minVideoHeight,
+                         Math.min(parent.height - root._dividerHeight - root._minMapHeight,
+                                  parent.height * root._videoFraction))
+        color: qgcPal.window
+        opacity: 0.98
+        z: QGroundControl.zOrderWidgets + 2
 
-    //-------------------------------------------------------------------------
-    //-- Heading Indicator
-    Rectangle {
-        id:                         compassBar
-        height:                     ScreenTools.defaultFontPixelHeight * 1.5
-        width:                      ScreenTools.defaultFontPixelWidth  * 50
-        anchors.bottom:             parent.bottom
-        anchors.bottomMargin:       _toolsMargin
-        color:                      "#DEDEDE"
-        radius:                     2
-        clip:                       true
-        anchors.horizontalCenter:   parent.horizontalCenter
-        Repeater {
-            model: 720
-            QGCLabel {
-                function _normalize(degrees) {
-                    var a = degrees % 360
-                    if (a < 0) a += 360
-                    return a
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: ScreenTools.defaultFontPixelWidth * 0.35
+            spacing: ScreenTools.defaultFontPixelWidth * 0.35
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: "#101419"
+                border.color: qgcPal.mapButtonHighlight
+                border.width: 1
+
+                VideoStreamOutput {
+                    anchors.fill: parent
+                    stream: QGroundControl.videoManager.uavStream
                 }
-                property int _startAngle: modelData + 180 + _heading
-                property int _angle: _normalize(_startAngle)
-                anchors.verticalCenter: parent.verticalCenter
-                x:              visible ? ((modelData * (compassBar.width / 360)) - (width * 0.5)) : 0
-                visible:        _angle % 45 == 0
-                color:          "#75505565"
-                font.pointSize: ScreenTools.smallFontPointSize
-                text: {
-                    switch(_angle) {
-                    case 0:     return "N"
-                    case 45:    return "NE"
-                    case 90:    return "E"
-                    case 135:   return "SE"
-                    case 180:   return "S"
-                    case 225:   return "SW"
-                    case 270:   return "W"
-                    case 315:   return "NW"
+
+                QGCLabel {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+                    text: qsTr("UAV VIDEO")
+                    color: "white"
+                    font.bold: true
+                }
+
+                QGCLabel {
+                    anchors.centerIn: parent
+                    text: {
+                        const stream = QGroundControl.videoManager.uavStream
+                        if (!stream || stream.uri === "") return qsTr("RTSP NOT CONFIGURED")
+                        if (stream.decoding) return ""
+                        return stream.reconnecting ? qsTr("VIDEO LOST - RECONNECTING") : qsTr("VIDEO UNAVAILABLE")
                     }
-                    return ""
+                    color: "white"
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: "#101419"
+                border.color: qgcPal.mapButtonHighlight
+                border.width: 1
+
+                VideoStreamOutput {
+                    anchors.fill: parent
+                    stream: QGroundControl.videoManager.ugvStream
+                }
+
+                QGCLabel {
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+                    text: qsTr("UGV VIDEO")
+                    color: "white"
+                    font.bold: true
+                }
+
+                QGCLabel {
+                    anchors.centerIn: parent
+                    text: {
+                        const stream = QGroundControl.videoManager.ugvStream
+                        if (!stream || stream.uri === "") return qsTr("RTSP NOT CONFIGURED")
+                        if (stream.decoding) return ""
+                        return stream.reconnecting ? qsTr("VIDEO LOST - RECONNECTING") : qsTr("VIDEO UNAVAILABLE")
+                    }
+                    color: "white"
+                }
+            }
+        }
+
+        RowLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+            spacing: ScreenTools.defaultFontPixelWidth
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: {
+                    const battery = root._uav && root._uav.batteries && root._uav.batteries.count > 0
+                                  ? root._uav.batteries.get(0) : null
+                    const batteryText = battery && !isNaN(battery.percentRemaining.rawValue)
+                                      ? battery.percentRemaining.valueString : qsTr("unavailable")
+                    const linkText = root._uav && !root._uav.vehicleLinkManager.communicationLost
+                                   ? qsTr("TELEMETRY ONLINE") : qsTr("TELEMETRY LOST")
+                    return qsTr("UAV · %1 · %2").arg(batteryText).arg(linkText)
+                }
+                color: "white"
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: {
+                    const battery = root._ugv && root._ugv.batteries && root._ugv.batteries.count > 0
+                                  ? root._ugv.batteries.get(0) : null
+                    const batteryText = battery && !isNaN(battery.percentRemaining.rawValue)
+                                      ? battery.percentRemaining.valueString : qsTr("unavailable")
+                    const linkText = root._ugv && !root._ugv.vehicleLinkManager.communicationLost
+                                   ? qsTr("TELEMETRY ONLINE") : qsTr("TELEMETRY LOST")
+                    return qsTr("UGV · %1 · %2").arg(batteryText).arg(linkText)
+                }
+                color: "white"
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+        }
+    }
+
+    Rectangle {
+        id: videoDivider
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: dualVideoPanel.bottom
+        height: root._dividerHeight
+        color: qgcPal.window
+        z: QGroundControl.zOrderTopMost
+
+        QGCLabel {
+            anchors.centerIn: parent
+            text: qsTr("DRAG TO RESIZE VIDEO / MAP")
+            color: qgcPal.textSecondary
+            font.pointSize: ScreenTools.smallFontPointSize
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.SizeVerCursor
+            property real pressY: 0
+            property real initialVideoHeight: 0
+
+            onPressed: {
+                pressY = mouse.y
+                initialVideoHeight = dualVideoPanel.height
+            }
+            onPositionChanged: {
+                if (pressed) {
+                    root._setVideoPanelHeight(initialVideoHeight + mouse.y - pressY, false)
+                }
+            }
+            onReleased: root._setVideoPanelHeight(dualVideoPanel.height, true)
+        }
+    }
+
+    Rectangle {
+        id: rtlBanner
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: inspectionRow.bottom
+        anchors.topMargin: ScreenTools.defaultFontPixelHeight * 0.35
+        height: ScreenTools.defaultFontPixelHeight * 2.4
+        color: "#b42318"
+        visible: RtlAlertMonitor.active
+        z: QGroundControl.zOrderTopMost
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: ScreenTools.defaultFontPixelWidth
+            anchors.rightMargin: ScreenTools.defaultFontPixelWidth
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: RtlAlertMonitor.message
+                      + (RtlAlertMonitor.telemetryStale ? qsTr(" — UAV TELEMETRY STALE") : "")
+                color: "white"
+                font.bold: true
+                elide: Text.ElideRight
+            }
+
+            QGCButton {
+                text: qsTr("Acknowledge")
+                onClicked: RtlAlertMonitor.acknowledge()
+            }
+        }
+    }
+
+    Row {
+        id: inspectionRow
+        anchors.left: parent.left
+        anchors.top: videoDivider.bottom
+        anchors.topMargin: ScreenTools.defaultFontPixelHeight * 0.5
+        anchors.leftMargin: ScreenTools.defaultFontPixelWidth * 0.5
+        spacing: ScreenTools.defaultFontPixelWidth * 0.5
+        z: QGroundControl.zOrderTopMost
+
+        QGCButton {
+            text: qsTr("Inspect UAV")
+            onClicked: QGroundControl.multiVehicleManager.selectTeamVehicle(1)
+        }
+        QGCButton {
+            text: qsTr("Inspect UGV")
+            onClicked: QGroundControl.multiVehicleManager.selectTeamVehicle(2)
+        }
+        QGCButton {
+            text: qsTr("Parameters")
+            onClicked: mainWindow.showVehicleConfigParametersPage()
+        }
+        Rectangle {
+            height: parent.height
+            width: joystickText.implicitWidth + ScreenTools.defaultFontPixelWidth
+            color: _joystickManager && _joystickManager.outputEnabled ? "#197a43" : qgcPal.windowCard
+            radius: height / 4
+            QGCLabel {
+                id: joystickText
+                anchors.centerIn: parent
+                text: _joystickManager
+                      ? qsTr("Joystick: SYSID %1 · %2").arg(_joystickManager.assignedVehicleId)
+                        .arg(_joystickManager.outputEnabled ? qsTr("ENABLED") : qsTr("DISABLED"))
+                      : qsTr("Joystick unavailable")
+                color: _joystickManager && _joystickManager.outputEnabled ? "white" : qgcPal.textPrimary
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+        }
+    }
+
+    // This panel deliberately owns a separate native guided controller. It
+    // always targets the UAV (SYSID 1), regardless of which vehicle is being
+    // inspected in the rest of the application.
+    Rectangle {
+        id: uavCommandPanel
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: rtlBanner.visible ? rtlBanner.bottom : inspectionRow.bottom
+        anchors.topMargin: ScreenTools.defaultFontPixelHeight * 0.35
+        height: commandColumn.implicitHeight + ScreenTools.defaultFontPixelHeight
+        color: qgcPal.window
+        opacity: 0.96
+        visible: !!root._uav
+        z: QGroundControl.zOrderTopMost
+
+        ColumnLayout {
+            id: commandColumn
+            anchors.fill: parent
+            anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+            spacing: ScreenTools.defaultFontPixelHeight * 0.25
+
+            QGCLabel {
+                text: qsTr("UAV COMMANDS · SYSID 1")
+                font.bold: true
+                color: qgcPal.textPrimary
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: ScreenTools.defaultFontPixelWidth * 0.35
+
+                QGCButton {
+                    text: qsTr("Arm")
+                    visible: uavGuidedController.showArm
+                    enabled: uavGuidedController.armReady
+                    onClicked: uavGuidedController.confirmAction(uavGuidedController.actionArm)
+                }
+                QGCButton {
+                    text: qsTr("Takeoff")
+                    visible: uavGuidedController.showTakeoff
+                    enabled: uavGuidedController.takeoffReady
+                    onClicked: uavGuidedController.confirmAction(uavGuidedController.actionTakeoff)
+                }
+                QGCButton {
+                    text: qsTr("Land")
+                    visible: uavGuidedController.showLand
+                    onClicked: uavGuidedController.confirmAction(uavGuidedController.actionLand)
+                }
+                QGCButton {
+                    text: qsTr("RTL")
+                    visible: uavGuidedController.showRTL
+                    onClicked: uavGuidedController.confirmAction(uavGuidedController.actionRTL)
+                }
+                QGCButton {
+                    text: qsTr("Pause")
+                    visible: uavGuidedController.showPause
+                    onClicked: uavGuidedController.confirmAction(uavGuidedController.actionPause)
+                }
+                FlightModeMenu {
+                    Layout.alignment: Qt.AlignVCenter
+                    currentVehicle: root._uav
+                    color: qgcPal.textPrimary
+                }
+            }
+
+            QGCLabel {
+                Layout.fillWidth: true
+                text: PositionCorrectionController.status !== ""
+                      ? PositionCorrectionController.status
+                      : qsTr("Fix Position: %1").arg(PositionCorrectionController.unavailableReason(root._activeVehicle))
+                color: PositionCorrectionController.available(root._activeVehicle) ? qgcPal.textSecondary : qgcPal.warningText
+                wrapMode: Text.WordWrap
+                font.pointSize: ScreenTools.smallFontPointSize
+            }
+
+            GuidedActionConfirm {
+                id: uavGuidedConfirm
+                Layout.fillWidth: true
+                height: ScreenTools.defaultFontPixelHeight * 2.5
+                guidedController: uavGuidedController
+                guidedValueSlider: uavGuidedValueSlider
+                messageDisplay: uavGuidedMessageDisplay
+            }
+
+            Rectangle {
+                id: uavGuidedMessageDisplay
+                Layout.fillWidth: true
+                height: uavGuidedConfirm.visible ? messageLabel.implicitHeight + ScreenTools.defaultFontPixelHeight : 0
+                visible: uavGuidedConfirm.visible
+                color: qgcPal.window
+
+                QGCLabel {
+                    id: messageLabel
+                    anchors.fill: parent
+                    anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+                    text: uavGuidedConfirm.message
+                    wrapMode: Text.WordWrap
                 }
             }
         }
     }
+
+    GuidedActionsController {
+        id: uavGuidedController
+        targetVehicle: root._uav
+        missionController: globals.planMasterControllerFlyView.missionController
+        guidedValueSlider: uavGuidedValueSlider
+    }
+
+    GuidedValueSlider {
+        id: uavGuidedValueSlider
+        anchors.fill: parent
+        visible: false
+        z: QGroundControl.zOrderTopMost + 1
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        propagateComposedEvents: true
+        z: QGroundControl.zOrderWidgets + 1
+        onClicked: (mouse) => {
+            const coordinate = root._coordinateAt(mouse.x, mouse.y)
+            if (coordinate.isValid) {
+                root._pendingLatitude = coordinate.latitude
+                root._pendingLongitude = coordinate.longitude
+                root._editingId = ""
+                obstacleLabel.text = ""
+                obstacleMenu.popup(mouse.x, mouse.y)
+            }
+        }
+    }
+
+    Menu {
+        id: obstacleMenu
+        onAboutToShow: fixPositionMenuItem.enabled = PositionCorrectionController.available(root._activeVehicle)
+        MenuItem {
+            text: qsTr("Add Obstacle")
+            onTriggered: obstacleEditor.open()
+        }
+        MenuSeparator { }
+        MenuItem {
+            id: fixPositionMenuItem
+            text: root._activeVehicle
+                  ? qsTr("Fix %1 Position").arg(root._vehicleRole(root._activeVehicle))
+                  : qsTr("Fix Position (unavailable)")
+            enabled: PositionCorrectionController.available(root._activeVehicle)
+            onTriggered: {
+                // Capture the confirmed target before opening the dialog. A
+                // later inspection selection must not retarget this action.
+                root._pendingFixVehicle = root._activeVehicle
+                root._pendingFixRole = root._vehicleRole(root._activeVehicle)
+                root._pendingFixSystemId = root._activeVehicle ? root._activeVehicle.id : 0
+                fixPositionConfirmation.open()
+            }
+        }
+    }
+
+    Dialog {
+        id: fixPositionConfirmation
+        title: qsTr("Fix UAV Position")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            anchors.fill: parent
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Send the clicked map coordinate to the verified ArduPilot EKF3 estimator for %1 (SYSID %2)? This does not move the vehicle.")
+                      .arg(root._pendingFixRole).arg(root._pendingFixSystemId)
+                wrapMode: Text.WordWrap
+            }
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Latitude %1 · Longitude %2").arg(root._pendingLatitude.toFixed(7)).arg(root._pendingLongitude.toFixed(7))
+                color: qgcPal.textSecondary
+            }
+        }
+
+        onAccepted: PositionCorrectionController.fixPosition(root._pendingFixVehicle, root._pendingLatitude, root._pendingLongitude)
+    }
+
+    Dialog {
+        id: obstacleEditor
+        title: root._editingId === "" ? qsTr("Add Obstacle") : qsTr("Edit Obstacle")
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+
+        ColumnLayout {
+            anchors.fill: parent
+            QGCLabel { text: qsTr("Local GCS annotation only") }
+            QGCLabel {
+                Layout.fillWidth: true
+                text: qsTr("Saved locally: %1").arg(ObstacleModel.storagePath)
+                color: qgcPal.textSecondary
+                elide: Text.ElideMiddle
+            }
+            QGCTextField {
+                id: obstacleLabel
+                Layout.fillWidth: true
+                placeholderText: qsTr("Optional label")
+            }
+            QGCLabel {
+                Layout.fillWidth: true
+                visible: ObstacleModel.lastError !== ""
+                text: ObstacleModel.lastError
+                color: qgcPal.warningText
+                wrapMode: Text.WordWrap
+            }
+            QGCButton {
+                visible: root._editingId !== ""
+                text: qsTr("Delete obstacle")
+                onClicked: {
+                    if (ObstacleModel.removeObstacle(root._editingId)) {
+                        obstacleEditor.close()
+                    }
+                }
+            }
+        }
+
+        onAccepted: {
+            if (root._editingId === "") {
+                ObstacleModel.addObstacle(root._pendingLatitude, root._pendingLongitude, obstacleLabel.text)
+            } else {
+                ObstacleModel.updateObstacle(root._editingId, root._pendingLatitude, root._pendingLongitude, obstacleLabel.text)
+            }
+        }
+    }
+
     Rectangle {
-        id:                         headingIndicator
-        height:                     ScreenTools.defaultFontPixelHeight
-        width:                      ScreenTools.defaultFontPixelWidth * 4
-        color:                      qgcPal.windowPanel
-        anchors.top:                compassBar.top
-        anchors.topMargin:          -headingIndicator.height / 2
-        anchors.horizontalCenter:   parent.horizontalCenter
+        id: obstacleErrorBanner
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: obstacleErrorLabel.implicitHeight + ScreenTools.defaultFontPixelHeight
+        color: "#7f1d1d"
+        visible: ObstacleModel.lastError !== ""
+        z: QGroundControl.zOrderTopMost
+
         QGCLabel {
-            text:                   _heading
-            color:                  qgcPal.textPrimary
-            font.pointSize:         ScreenTools.smallFontPointSize
-            anchors.centerIn:       parent
+            id: obstacleErrorLabel
+            anchors.fill: parent
+            anchors.margins: ScreenTools.defaultFontPixelWidth * 0.5
+            text: ObstacleModel.lastError
+            color: "white"
+            wrapMode: Text.WordWrap
         }
     }
-    Image {
-        id:                         compassArrowIndicator
-        height:                     _indicatorsHeight
-        width:                      height
-        source:                     "/custom/img/compass_pointer.svg"
-        fillMode:                   Image.PreserveAspectFit
-        sourceSize.height:          height
-        anchors.top:                compassBar.bottom
-        anchors.topMargin:          -height / 2
-        anchors.horizontalCenter:   parent.horizontalCenter
-    }
 
-    Rectangle {
-        id:                     compassBackground
-        anchors.bottom:         attitudeIndicator.bottom
-        anchors.right:          attitudeIndicator.left
-        anchors.rightMargin:    -attitudeIndicator.width / 2
-        width:                  -anchors.rightMargin + compassBezel.width + (_toolsMargin * 2)
-        height:                 attitudeIndicator.height * 0.75
-        radius:                 2
-        color:                  qgcPal.window
+    Repeater {
+        parent: root.mapControl
+        model: ObstacleModel
+        delegate: MapQuickItem {
+            coordinate: QtPositioning.coordinate(latitude, longitude)
+            z: QGroundControl.zOrderMapItems + 1
+            anchorPoint.x: marker.width / 2
+            anchorPoint.y: markerIcon.height / 2
 
-        Rectangle {
-            id:                     compassBezel
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin:     _toolsMargin
-            anchors.left:           parent.left
-            width:                  height
-            height:                 parent.height - (northLabelBackground.height / 2) - (headingLabelBackground.height / 2)
-            radius:                 height / 2
-            border.color:           qgcPal.textPrimary
-            border.width:           1
-            color:                  Qt.rgba(0,0,0,0)
-        }
+            sourceItem: Column {
+                id: marker
+                spacing: ScreenTools.defaultFontPixelHeight * 0.15
 
-        Rectangle {
-            id:                         northLabelBackground
-            anchors.top:                compassBezel.top
-            anchors.topMargin:          -height / 2
-            anchors.horizontalCenter:   compassBezel.horizontalCenter
-            width:                      northLabel.contentWidth * 1.5
-            height:                     northLabel.contentHeight * 1.5
-            radius:                     ScreenTools.defaultFontPixelWidth  * 0.25
-            color:                      qgcPal.windowCard
+                Rectangle {
+                    id: markerIcon
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: ScreenTools.defaultFontPixelHeight * 1.4
+                    height: width
+                    radius: width / 2
+                    color: "#f59e0b"
+                    border.color: "#111827"
+                    border.width: 1
+                    QGCLabel {
+                        anchors.centerIn: parent
+                        text: "!"
+                        color: "#111827"
+                        font.bold: true
+                    }
+                }
 
-            QGCLabel {
-                id:                 northLabel
-                anchors.centerIn:   parent
-                text:               "N"
-                color:              qgcPal.textPrimary
-                font.pointSize:     ScreenTools.smallFontPointSize
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: obstacleText.implicitWidth + ScreenTools.defaultFontPixelWidth
+                    height: obstacleText.implicitHeight + ScreenTools.defaultFontPixelHeight * 0.35
+                    color: "#111827"
+                    opacity: 0.88
+
+                    QGCLabel {
+                        id: obstacleText
+                        anchors.centerIn: parent
+                        text: label !== "" ? label : qsTr("Obstacle")
+                        color: "white"
+                        font.pointSize: ScreenTools.smallFontPointSize
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        root._pendingLatitude = latitude
+                        root._pendingLongitude = longitude
+                        root._editingId = obstacleId
+                        obstacleLabel.text = label
+                        obstacleEditor.open()
+                    }
+                }
             }
-        }
-
-        Image {
-            id:                 headingNeedle
-            anchors.centerIn:   compassBezel
-            height:             compassBezel.height * 0.75
-            width:              height
-            source:             "/custom/img/compass_needle.svg"
-            fillMode:           Image.PreserveAspectFit
-            sourceSize.height:  height
-            transform: [
-                Rotation {
-                    origin.x:   headingNeedle.width  / 2
-                    origin.y:   headingNeedle.height / 2
-                    angle:      _heading
-                }]
-        }
-
-        Rectangle {
-            id:                         headingLabelBackground
-            anchors.top:                compassBezel.bottom
-            anchors.topMargin:          -height / 2
-            anchors.horizontalCenter:   compassBezel.horizontalCenter
-            width:                      headingLabel.contentWidth * 1.5
-            height:                     headingLabel.contentHeight * 1.5
-            radius:                     ScreenTools.defaultFontPixelWidth  * 0.25
-            color:                      qgcPal.windowCard
-
-            QGCLabel {
-                id:                 headingLabel
-                anchors.centerIn:   parent
-                text:               _heading
-                color:              qgcPal.textPrimary
-                font.pointSize:     ScreenTools.smallFontPointSize
-            }
-        }
-    }
-
-    Rectangle {
-        id:                     attitudeIndicator
-        anchors.bottomMargin:   _toolsMargin + parent.height - Math.min(occluders.bottomRight.y, occluders.virtualJoystickRight.y)
-        anchors.rightMargin:    _toolsMargin
-        anchors.bottom:         parent.bottom
-        anchors.right:          parent.right
-        height:                 ScreenTools.defaultFontPixelHeight * 6
-        width:                  height
-        radius:                 height * 0.5
-        color:                  qgcPal.windowCard
-
-        CustomAttitudeWidget {
-            size:               parent.height * 0.95
-            vehicle:            _activeVehicle
-            showHeading:        false
-            anchors.centerIn:   parent
         }
     }
 }

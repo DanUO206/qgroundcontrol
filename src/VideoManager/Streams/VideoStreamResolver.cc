@@ -158,6 +158,15 @@ std::optional<VideoReceiver::Config> VideoStreamResolver::resolve(const Settings
         return std::nullopt;
     }
 
+    return resolveUri(settings, uri);
+}
+
+std::optional<VideoReceiver::Config> VideoStreamResolver::resolveUri(const Settings& settings, const QString& uri)
+{
+    if (uri.isEmpty()) {
+        return std::nullopt;
+    }
+
     VideoReceiver::Config config;
     config.uri = uri;
     // Only RTSP's stall timeout is a setting: the other streams keep the receiver's default.
