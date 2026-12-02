@@ -84,6 +84,27 @@ Item {
         visible:    !QGroundControl.videoManager.fullScreen
     }
 
+    Rectangle {
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: ScreenTools.defaultFontPixelHeight
+        visible: QGroundControl.videoManager.fullScreen
+        z: QGroundControl.zOrderTopMost
+        color: fullScreenPalette.toolbarBackground
+        width: fullScreenControlLabel.implicitWidth + ScreenTools.defaultFontPixelWidth * 2
+        height: fullScreenControlLabel.implicitHeight + ScreenTools.defaultFontPixelWidth * 2
+
+        QGCPalette { id: fullScreenPalette }
+
+        QGCLabel {
+            id: fullScreenControlLabel
+            anchors.centerIn: parent
+            text: joystickManager.controlOwnerId
+                ? qsTr("Joystick • SYSID %1").arg(joystickManager.controlOwnerId)
+                : qsTr("Joystick • No control")
+        }
+    }
+
     Item {
         id:                 mapHolder
         anchors.top:        toolbar.bottom

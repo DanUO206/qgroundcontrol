@@ -8,6 +8,8 @@
  ****************************************************************************/
 
 #include "GimbalController.h"
+
+#include <QtCore/QScopedValueRollback>
 #include "GimbalControllerSettings.h"
 #include "MAVLinkProtocol.h"
 #include "ParameterManager.h"
@@ -381,6 +383,7 @@ void GimbalController::gimbalPitchStart(int direction)
     }
 
     const float speed = SettingsManager::instance()->gimbalControllerSettings()->joystickButtonsSpeed()->rawValue().toInt();
+    _joystickRate = true;
     activeGimbal()->setPitchRate(direction * speed);
 
     sendRate();
@@ -394,6 +397,7 @@ void GimbalController::gimbalYawStart(int direction)
     }
 
     const float speed = SettingsManager::instance()->gimbalControllerSettings()->joystickButtonsSpeed()->rawValue().toInt();
+    _joystickRate = true;
     activeGimbal()->setYawRate(direction * speed);
     sendRate();
 }
@@ -418,6 +422,22 @@ void GimbalController::gimbalYawStop()
 
     activeGimbal()->setYawRate(0.0f);
     sendRate();
+}
+
+void GimbalController::stopJoystickMovement(bool sendStop)
+{
+    if (!_joystickRate) {
+        return;
+    }
+    _rateSenderTimer.stop();
+    if (_activeGimbal) {
+        _activeGimbal->setPitchRate(0.f);
+        _activeGimbal->setYawRate(0.f);
+        if (sendStop) {
+            sendRate();
+        }
+    }
+    _joystickRate = false;
 }
 
 void GimbalController::centerGimbal()
@@ -568,6 +588,7 @@ void GimbalController::sendRate()
         flags |= GIMBAL_MANAGER_FLAGS_YAW_LOCK;
     }
 
+    QScopedValueRollback joystickAction(_vehicle->_dispatchingJoystickAction, _joystickRate || _vehicle->_dispatchingJoystickAction);
     _vehicle->sendMavCommand(
         _activeGimbal->managerCompid()->rawValue().toUInt(),
         MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
@@ -585,6 +606,7 @@ void GimbalController::sendRate()
     // Stop timeout if both unset.
     if ((_activeGimbal->pitchRate() == 0.f) && (_activeGimbal->yawRate() == 0.f)) {
         _rateSenderTimer.stop();
+        _joystickRate = false;
     } else {
         _rateSenderTimer.start();
     }

@@ -102,6 +102,11 @@ void MultiVehicleManager::_vehicleHeartbeatInfo(LinkInterface* link, int vehicle
         return;
     }
 
+    if (vehicleFirmwareType == MAV_AUTOPILOT_INVALID) {
+        // Non-autopilot MAVLink endpoints must advertise this even on the autopilot component ID.
+        return;
+    }
+
 #ifndef QGC_NO_ARDUPILOT_DIALECT
     // When you flash a new ArduCopter it does not set a FRAME_CLASS for some reason. This is the only ArduPilot variant which
     // works this way. Because of this the vehicle type is not known at first connection. In order to make QGC work reasonably

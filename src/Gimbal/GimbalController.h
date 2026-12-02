@@ -58,12 +58,15 @@ public slots:
     void gimbalYawStart(int direction);
     void gimbalPitchStop();
     void gimbalYawStop();
+    void stopJoystickMovement(bool sendStop);
 
 private slots:
     void _mavlinkMessageReceived(const mavlink_message_t& message);
     void _rateSenderTimeout();
 
 private:
+    bool _joystickRate = false;
+
     struct GimbalPairId {
         GimbalPairId() = default;
         GimbalPairId(uint8_t _managerCompid, uint8_t _deviceId)

@@ -107,6 +107,9 @@
 // #include "SendMavCommandWithHandlerTest.h"
 // #include "SendMavCommandWithSignalingTest.h"
 #include "VehicleLinkManagerTest.h"
+#if defined(QGC_SDL_JOYSTICK) && !defined(QGC_NO_ARDUPILOT_DIALECT)
+#include "JoystickControlTest.h"
+#endif
 
 // Missing
 // #include "FlightGearUnitTest.h"
@@ -210,6 +213,9 @@ int runTests(bool stress, QStringView unitTestOptions)
     // UT_REGISTER_TEST(SendMavCommandWithHandlerTest)
     // UT_REGISTER_TEST(SendMavCommandWithSignalingTest)
     UT_REGISTER_TEST(VehicleLinkManagerTest)
+#if defined(QGC_SDL_JOYSTICK) && !defined(QGC_NO_ARDUPILOT_DIALECT)
+    UT_REGISTER_TEST(JoystickControlTest)
+#endif
 
     // Missing
     // UT_REGISTER_TEST(FlightGearUnitTest)

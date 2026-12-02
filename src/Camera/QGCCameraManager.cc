@@ -8,9 +8,7 @@
  ****************************************************************************/
 
 #include "QGCCameraManager.h"
-#include "JoystickManager.h"
 #include "SimulatedCameraControl.h"
-#include "MultiVehicleManager.h"
 #include "Vehicle.h"
 #include "FirmwarePlugin.h"
 #include "QGCLoggingCategory.h"
@@ -52,7 +50,6 @@ QGCCameraManager::QGCCameraManager(Vehicle *vehicle)
 
     _addCameraControlToLists(_simulatedCameraControl);
 
-    connect(MultiVehicleManager::instance(), &MultiVehicleManager::parameterReadyVehicleAvailableChanged, this, &QGCCameraManager::_vehicleReady);
     connect(_vehicle, &Vehicle::mavlinkMessageReceived, this, &QGCCameraManager::_mavlinkMessageReceived);
     connect(&_camerasLostHeartbeatTimer, &QTimer::timeout, this, &QGCCameraManager::_checkForLostCameras);
 
@@ -91,18 +88,6 @@ void QGCCameraManager::setCurrentCamera(int sel)
         _currentCameraIndex = sel;
         emit currentCameraChanged();
         emit streamChanged();
-    }
-}
-
-void QGCCameraManager::_vehicleReady(bool ready)
-{
-    qCDebug(CameraManagerLog) << "_vehicleReady(" << ready << ")";
-    if(ready) {
-        if(MultiVehicleManager::instance()->activeVehicle() == _vehicle) {
-            _vehicleReadyState = true;
-            _activeJoystickChanged(JoystickManager::instance()->activeJoystick());
-            connect(JoystickManager::instance(), &JoystickManager::activeJoystickChanged, this, &QGCCameraManager::_activeJoystickChanged);
-        }
     }
 }
 

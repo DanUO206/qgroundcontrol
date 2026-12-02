@@ -131,8 +131,13 @@ add_qgc_test(MAVLinkLogManagerTest)
 # add_qgc_test(SendMavCommandWithHandlerTest)
 # add_qgc_test(SendMavCommandWithSignalingTest)
 add_qgc_test(VehicleLinkManagerTest)
+if(NOT ANDROID AND NOT QGC_DISABLE_APM_MAVLINK AND NOT QGC_DISABLE_APM_PLUGIN)
+    add_qgc_test(JoystickControlTest)
+endif()
 
 # add_qgc_test(FlightGearUnitTest)
 # add_qgc_test(LinkManagerTest)
 # add_qgc_test(SendMavCommandTest)
 # add_qgc_test(TCPLinkTest)
+
+add_subdirectory(VideoManager)

@@ -59,6 +59,7 @@ public:
 
     // Helper method for static functions to access vehicle
     Vehicle* vehicle() const { return _vehicle; }
+    void setJoystickControl(Joystick *joystick) { _activeJoystickChanged(joystick); }
 
     // This is public to avoid some circular include problems caused by statics
     class CameraStruct : public QObject {
@@ -79,7 +80,6 @@ signals:
     void    streamChanged           ();
 
 protected slots:
-    virtual void    _vehicleReady           (bool ready);
     virtual void    _mavlinkMessageReceived (const mavlink_message_t& message);
     virtual void    _activeJoystickChanged  (Joystick* joystick);
     virtual void    _stepZoom               (int direction);
@@ -113,7 +113,6 @@ protected:
 
     Vehicle*            _vehicle            = nullptr;
     Joystick*           _activeJoystick     = nullptr;
-    bool                _vehicleReadyState  = false;
     int                 _currentTask        = 0;
     QmlObjectListModel  _cameras;
     QStringList         _cameraLabels;

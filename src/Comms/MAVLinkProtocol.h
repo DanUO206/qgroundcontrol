@@ -83,7 +83,8 @@ signals:
 public slots:
     /// Receive bytes from a communication interface and constructs a MAVLink packet
     ///     @param link The interface to read from
-    void receiveBytes(LinkInterface *link, const QByteArray &data);
+    void receiveBytes(LinkInterface *link, const QByteArray &data,
+                      const QHostAddress &senderAddress = {}, quint16 senderPort = 0);
 
     /// Log bytes sent from a communication interface and logs a MAVLink packet.
     /// It can handle multiple links in parallel, as each link has it's own buffer/parsing state machine.

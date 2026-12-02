@@ -9,7 +9,11 @@
 
 #pragma once
 
+#include "VehicleVideoSources.h"
+
+#include <QtCore/QHash>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QVariantList>
 #include <QtCore/QObject>
 #include <QtCore/QRunnable>
 #include <QtCore/QSize>
@@ -33,6 +37,10 @@ class VideoManager : public QObject
     Q_PROPERTY(bool     gstreamerEnabled        READ gstreamerEnabled                           CONSTANT)
     Q_PROPERTY(bool     qtmultimediaEnabled     READ qtmultimediaEnabled                        CONSTANT)
     Q_PROPERTY(bool     uvcEnabled              READ uvcEnabled                                 CONSTANT)
+    Q_PROPERTY(bool     vehicleVideoEnabled    READ vehicleVideoEnabled                         NOTIFY hasVideoChanged)
+    Q_PROPERTY(QVariantList vehicleVideoChoices READ vehicleVideoChoices                        NOTIFY vehicleVideoChoicesChanged)
+    Q_PROPERTY(int      selectedVideoSysid     READ selectedVideoSysid                          NOTIFY selectedVideoSysidChanged)
+    Q_PROPERTY(QString  vehicleVideoStatus     READ vehicleVideoStatus                          NOTIFY vehicleVideoStatusChanged)
     Q_PROPERTY(bool     autoStreamConfigured    READ autoStreamConfigured                       NOTIFY autoStreamConfiguredChanged)
     Q_PROPERTY(bool     decoding                READ decoding                                   NOTIFY decodingChanged)
     Q_PROPERTY(bool     fullScreen              READ fullScreen             WRITE setfullScreen NOTIFY fullScreenChanged)
@@ -62,6 +70,15 @@ public:
     Q_INVOKABLE void startVideo();
     Q_INVOKABLE void stopRecording();
     Q_INVOKABLE void stopVideo();
+    Q_INVOKABLE void selectVehicleVideo(int sysid);
+    Q_INVOKABLE QVariantMap vehicleVideoConfiguration(int sysid) const;
+    Q_INVOKABLE QString saveVehicleVideoConfiguration(int sysid, int transport, const QString &endpoint, const QString &name);
+    Q_INVOKABLE QString removeVehicleVideoConfiguration(int sysid);
+
+    bool vehicleVideoEnabled() const;
+    QVariantList vehicleVideoChoices() const;
+    int selectedVideoSysid() const { return _selectedVideoSysid; }
+    QString vehicleVideoStatus() const;
 
     void init(QQuickWindow *rootWindow);
     void cleanup();
@@ -101,6 +118,9 @@ signals:
     void streamingChanged();
     void uvcVideoSourceIDChanged();
     void videoSizeChanged();
+    void vehicleVideoChoicesChanged();
+    void selectedVideoSysidChanged();
+    void vehicleVideoStatusChanged();
 
 private slots:
     void _communicationLostChanged(bool communicationLost);
@@ -108,23 +128,60 @@ private slots:
     void _videoSourceChanged();
 
 private:
+    enum class ReceiverPhase { Idle, Starting, Running, Stopping, Retry };
+    enum class Reception { Waiting, Unavailable, Stale, Decoding };
+
+    struct Stream {
+        QString uri;
+        uint32_t timeout = 0;
+        int sysid = 0;
+        bool lowLatency = false;
+
+        bool operator==(const Stream &other) const = default;
+    };
+
+    struct ReceiverState {
+        QString nativeUri;
+        Stream requested;
+        Stream session;
+        ReceiverPhase phase = ReceiverPhase::Idle;
+        unsigned retryTicket = 0;
+    };
+
     void _initVideoReceiver(VideoReceiver *receiver, QQuickWindow *window);
     bool _updateAutoStream(VideoReceiver *receiver);
-    bool _updateUVC(VideoReceiver *receiver);
+    bool _updateUVC();
     bool _updateSettings(VideoReceiver *receiver);
-    bool _updateVideoUri(VideoReceiver *receiver, const QString &uri);
-    void _restartAllVideos();
-    void _restartVideo(VideoReceiver *receiver);
-    void _startReceiver(VideoReceiver *receiver);
-    void _stopReceiver(VideoReceiver *receiver);
+    bool _updateNativeUri(VideoReceiver *receiver, const QString &uri);
+    void _synchronizeReceivers();
+    void _synchronizeReceiver(VideoReceiver *receiver);
+    void _retryReceiver(VideoReceiver *receiver);
+    Stream _requestedStream(VideoReceiver *receiver) const;
+    bool _receiverCanStart(VideoReceiver *receiver) const;
+    bool _acceptReceiverFrames(VideoReceiver *receiver) const;
+    void _setDecoding(bool active);
+    void _setStreaming(bool active);
+    void _setReception(Reception reception);
+    void _receiverInterrupted(VideoReceiver *receiver);
+    void _watchVehicle(Vehicle *vehicle);
+    void _vehicleVideoChoicesChanged();
+    bool _videoVehicleAvailable(int sysid) const;
+    void _disableFullscreenIfUnavailable();
     static void _cleanupOldVideos();
 
     QList<VideoReceiver*> _videoReceivers;
+    QHash<VideoReceiver*, ReceiverState> _receiverStates;
+    VehicleVideoSources _vehicleVideoSources;
+    int _selectedVideoSysid = 0;
+    Reception _reception = Reception::Waiting;
 
     SubtitleWriter *_subtitleWriter = nullptr;
     VideoSettings *_videoSettings = nullptr;
 
     bool _initialized = false;
+    bool _renderReady = false;
+    bool _videoPaused = false;
+    bool _updatingSources = false;
     bool _fullScreen = false;
     QAtomicInteger<bool> _decoding = false;
     QAtomicInteger<bool> _recording = false;

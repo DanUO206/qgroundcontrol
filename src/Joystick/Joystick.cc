@@ -9,6 +9,8 @@
 
 
 #include "Joystick.h"
+#include "JoystickManager.h"
+#include "QGCCameraManager.h"
 #include "MavlinkAction.h"
 #include "MavlinkActionManager.h"
 #include "MavlinkActionsSettings.h"
@@ -21,8 +23,14 @@
 #include "SettingsManager.h"
 #include "Vehicle.h"
 
+#include <QtCore/QScopedValueRollback>
 #include <QtCore/QSettings>
 #include <QtCore/QThread>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
 
 QGC_LOGGING_CATEGORY(JoystickLog, "qgc.joystick.joystick")
 QGC_LOGGING_CATEGORY(JoystickValuesLog, "qgc.joystick.joystickvalues")
@@ -44,8 +52,6 @@ AssignableButtonAction::AssignableButtonAction(const QString &action_, bool canR
 }
 
 /*===========================================================================*/
-
-int Joystick::_transmitterMode = 2;
 
 Joystick::Joystick(const QString &name, int axisCount, int buttonCount, int hatCount, QObject *parent)
     : QThread(parent)
@@ -76,15 +82,11 @@ Joystick::Joystick(const QString &name, int axisCount, int buttonCount, int hatC
     _updateTXModeSettingsKey(MultiVehicleManager::instance()->activeVehicle());
     _loadSettings();
 
-    (void) connect(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged, this, &Joystick::_activeVehicleChanged);
-    (void) connect(MultiVehicleManager::instance()->vehicles(), &QmlObjectListModel::countChanged, this, &Joystick::_vehicleCountChanged);
 }
 
 Joystick::~Joystick()
 {
-    if (!_exitThread) {
-        qCWarning(JoystickLog) << "thread still running!";
-    }
+    Q_ASSERT(!isRunning());
 
     delete[] _rgAxisValues;
     delete[] _rgCalibration;
@@ -166,26 +168,29 @@ void Joystick::_updateTXModeSettingsKey(Vehicle *activeVehicle)
     }
 }
 
-void Joystick::_activeVehicleChanged(Vehicle *activeVehicle)
+void Joystick::setInputVehicle(Vehicle *vehicle)
 {
-    _updateTXModeSettingsKey(activeVehicle);
+    if (_inputVehicle == vehicle) {
+        return;
+    }
 
-    if (activeVehicle) {
+    if (_inputVehicle) {
+        disconnect(_inputVehicle, &Vehicle::flightModesChanged, this, &Joystick::_flightModesChanged);
+    }
+    _inputVehicle = vehicle;
+    _updateTXModeSettingsKey(vehicle);
+    if (_txModeSettingsKey && vehicle) {
         QSettings settings;
         settings.beginGroup(_settingsGroup);
-
-        const int mode = settings.value(_txModeSettingsKey, activeVehicle->firmwarePlugin()->defaultJoystickTXMode()).toInt();
-        setTXMode(mode);
+        setTXMode(settings.value(_txModeSettingsKey, vehicle->firmwarePlugin()->defaultJoystickTXMode()).toInt());
+        connect(vehicle, &Vehicle::flightModesChanged, this, &Joystick::_flightModesChanged);
     }
+    _buildActionList(vehicle);
 }
 
-void Joystick::_vehicleCountChanged(int count)
+void Joystick::_flightModesChanged()
 {
-    if (count == 0) {
-        // then the last vehicle has been deleted
-        qCDebug(JoystickLog) << "Stopping joystick thread due to last active vehicle deletion";
-        this->stopPolling();
-    }
+    _buildActionList(_inputVehicle);
 }
 
 void Joystick::_loadSettings()
@@ -419,19 +424,11 @@ float Joystick::_adjustRange(int value, const Calibration_t &calibration, bool w
         axisLength =  calibration.center - calibration.min;
     }
 
-    float axisPercent;
-    if (withDeadbands) {
-        if (valueNormalized > calibration.deadband) {
-            axisPercent = (valueNormalized - calibration.deadband) / (axisLength - calibration.deadband);
-        } else if (valueNormalized<-calibration.deadband) {
-            axisPercent = (valueNormalized + calibration.deadband) / (axisLength - calibration.deadband);
-        } else {
-            axisPercent = 0.f;
-        }
-    } else {
-        axisPercent = valueNormalized / axisLength;
+    const float deadband = withDeadbands ? calibration.deadband : 0;
+    if (valueNormalized <= deadband) {
+        return 0.f;
     }
-
+    const float axisPercent = axisLength > deadband ? (valueNormalized - deadband) / (axisLength - deadband) : 1.f;
     float correctedValue = axisBasis * axisPercent;
     if (calibration.reversed) {
         correctedValue *= -1.0f;
@@ -442,69 +439,86 @@ float Joystick::_adjustRange(int value, const Calibration_t &calibration, bool w
 
 void Joystick::run()
 {
-    _open();
-
-    _axisTime.start();
-
-    for (int buttonIndex = 0; buttonIndex < _totalButtonCount; buttonIndex++) {
-        if (_buttonActionArray[buttonIndex]) {
-            _buttonActionArray[buttonIndex]->buttonTime.start();
-        }
+    if (!_open()) {
+        _exitThread = true;
+        emit pollingFailed();
+        return;
     }
 
     while (!_exitThread) {
-        _update();
-        _handleButtons();
-        if (axisCount() != 0) {
-            _handleAxis();
+        InputSample sample;
+        sample.generation = _inputGeneration.load();
+        sample.sampledAt.start();
+        if (!_update()) {
+            _exitThread = true;
+            emit pollingFailed();
+            break;
         }
 
-        const int sleep = qMin(static_cast<int>(1000.0f / _maxAxisFrequencyHz), static_cast<int>(1000.0f / _maxButtonFrequencyHz)) / 2;
-        QThread::msleep(sleep);
+        sample.axes.reserve(_axisCount);
+        for (int axis = 0; axis < _axisCount; ++axis) {
+            sample.axes.append(_getAxis(axis));
+        }
+        sample.buttons.reserve(_totalButtonCount);
+        for (int button = 0; button < _buttonCount; ++button) {
+            sample.buttons.append(_getButton(button));
+        }
+        for (int hat = 0; hat < _hatCount; ++hat) {
+            for (int direction = 0; direction < 4; ++direction) {
+                sample.buttons.append(_getHat(hat, direction));
+            }
+        }
+
+        // The worker never handles Vehicle objects. Keep at most one queued input notification.
+        {
+            QMutexLocker lock(&_sampleMutex);
+            const bool notify = !_pendingInput.has_value();
+            _pendingInput = std::move(sample);
+            if (notify) {
+                QMetaObject::invokeMethod(this, &Joystick::_consumeInput, Qt::QueuedConnection);
+            }
+        }
+
+        QThread::msleep(5);
     }
 
     _close();
 }
 
-void Joystick::_handleButtons()
+void Joystick::_consumeInput()
 {
-    int lastBbuttonValues[256]{};
-
-    //-- Update button states
-    for (int buttonIndex = 0; buttonIndex < _buttonCount; buttonIndex++) {
-        const bool newButtonValue = _getButton(buttonIndex);
-        if (buttonIndex < 256) {
-            lastBbuttonValues[buttonIndex] = _rgButtonValues[buttonIndex];
-        }
-
-        if (newButtonValue && (_rgButtonValues[buttonIndex] == BUTTON_UP)) {
-            _rgButtonValues[buttonIndex] = BUTTON_DOWN;
-            emit rawButtonPressedChanged(buttonIndex, newButtonValue);
-        } else if (!newButtonValue && (_rgButtonValues[buttonIndex] != BUTTON_UP)) {
-            _rgButtonValues[buttonIndex] = BUTTON_UP;
-            emit rawButtonPressedChanged(buttonIndex, newButtonValue);
-        }
+    InputSample sample;
+    {
+        QMutexLocker lock(&_sampleMutex);
+        sample = std::move(*_pendingInput);
+        _pendingInput.reset();
     }
 
-    //-- Update hat - append hat buttons to the end of the normal button list
-    int numHatButtons = 4;
-    for (int hatIndex = 0; hatIndex < _hatCount; hatIndex++) {
-        for (int hatButtonIndex = 0; hatButtonIndex < numHatButtons; hatButtonIndex++) {
-            // Create new index value that includes the normal button list
-            const int rgButtonValueIndex = (hatIndex * numHatButtons) + hatButtonIndex + _buttonCount;
-            // Get hat value from joystick
-            const bool newButtonValue = _getHat(hatIndex, hatButtonIndex);
-            if(rgButtonValueIndex < 256) {
-                lastBbuttonValues[rgButtonValueIndex] = _rgButtonValues[rgButtonValueIndex];
-            }
+    // Discard input captured before a control change, during shutdown, or before a UI stall.
+    if (_exitThread || sample.generation != _inputGeneration.load() || sample.sampledAt.elapsed() > 100) {
+        return;
+    }
 
-            if (newButtonValue && (_rgButtonValues[rgButtonValueIndex] == BUTTON_UP)) {
-                _rgButtonValues[rgButtonValueIndex] = BUTTON_DOWN;
-                emit rawButtonPressedChanged(rgButtonValueIndex, newButtonValue);
-            } else if (!newButtonValue && (_rgButtonValues[rgButtonValueIndex] != BUTTON_UP)) {
-                _rgButtonValues[rgButtonValueIndex] = BUTTON_UP;
-                emit rawButtonPressedChanged(rgButtonValueIndex, newButtonValue);
-            }
+    const bool buttonsReleased = std::none_of(sample.buttons.cbegin(), sample.buttons.cend(), [](bool down) { return down; });
+    JoystickManager::instance()->notePhysicalButtons(this, buttonsReleased);
+    _handleButtons(sample.buttons);
+    _handleAxis(sample.axes, buttonsReleased, sample.generation);
+}
+
+void Joystick::_handleButtons(const QList<bool> &buttons)
+{
+    QList<uint8_t> previousValues;
+    previousValues.reserve(_totalButtonCount);
+    for (int button = 0; button < _totalButtonCount; ++button) {
+        const bool down = buttons.at(button);
+        const uint8_t previous = _rgButtonValues[button];
+        previousValues.append(previous);
+        if (down && previous == BUTTON_UP) {
+            _rgButtonValues[button] = BUTTON_DOWN;
+            emit rawButtonPressedChanged(button, true);
+        } else if (!down && previous != BUTTON_UP) {
+            _rgButtonValues[button] = BUTTON_UP;
+            emit rawButtonPressedChanged(button, false);
         }
     }
 
@@ -558,41 +572,56 @@ void Joystick::_handleButtons()
             }
             //-- Flag it as processed
             _rgButtonValues[buttonIndex] = BUTTON_REPEAT;
-        } else if (_rgButtonValues[buttonIndex] == BUTTON_UP) {
-            //-- Button up transition
-            if (buttonIndex < 256) {
-                if ((lastBbuttonValues[buttonIndex] == BUTTON_DOWN) || (lastBbuttonValues[buttonIndex] == BUTTON_REPEAT)) {
-                    if (_buttonActionArray[buttonIndex]) {
-                        const QString buttonAction = _buttonActionArray[buttonIndex]->action;
-                        if (buttonAction.isEmpty() || buttonAction == _buttonActionNone) {
-                            continue;
-                        }
-                        qCDebug(JoystickLog) << "Button up" << buttonIndex << buttonAction;
-                        _executeButtonAction(buttonAction, false);
-                    }
-                }
+        } else if (previousValues.at(buttonIndex) != BUTTON_UP && _buttonActionArray[buttonIndex]) {
+            const QString action = _buttonActionArray[buttonIndex]->action;
+            if (!action.isEmpty() && action != _buttonActionNone) {
+                _executeButtonAction(action, false);
             }
         }
     }
 }
 
-void Joystick::_handleAxis()
+bool Joystick::_validFunctionAxis(AxisFunction_t function) const
 {
+    const int axis = _rgFunctionAxis[function];
+    if (axis < 0 || axis >= _axisCount) {
+        return false;
+    }
+    const Calibration_t &calibration = _rgCalibration[axis];
+    return calibration.min <= calibration.center && calibration.center <= calibration.max
+        && calibration.min < calibration.max && calibration.deadband >= 0;
+}
+
+bool Joystick::hasValidCalibration() const
+{
+    if (!_calibrated || !_validFunctionAxis(rollFunction) || !_validFunctionAxis(pitchFunction)
+        || !_validFunctionAxis(yawFunction) || !_validFunctionAxis(throttleFunction)) {
+        return false;
+    }
+    std::array<int, 4> flightAxes{_rgFunctionAxis[rollFunction], _rgFunctionAxis[pitchFunction],
+                                 _rgFunctionAxis[yawFunction], _rgFunctionAxis[throttleFunction]};
+    std::sort(flightAxes.begin(), flightAxes.end());
+    return std::adjacent_find(flightAxes.begin(), flightAxes.end()) == flightAxes.end();
+}
+
+void Joystick::_handleAxis(const QList<int> &axes, bool buttonsReleased, quint64 generation)
+{
+    JoystickManager *const joysticks = JoystickManager::instance();
+    const bool awaitingControl = joysticks->inputVehicle() && !joysticks->controlOwnerId();
     const int axisDelay = static_cast<int>(1000.0f / _axisFrequencyHz);
-    if (_axisTime.elapsed() <= axisDelay) {
+    if (_axisTime.isValid() && _axisTime.elapsed() < (awaitingControl ? qMin(50, axisDelay) : axisDelay)) {
         return;
     }
 
     _axisTime.start();
 
-    for (int axisIndex = 0; axisIndex < _axisCount; axisIndex++) {
-        int newAxisValue = _getAxis(axisIndex);
-        // Calibration code requires signal to be emitted even if value hasn't changed
-        _rgAxisValues[axisIndex] = newAxisValue;
-        emit rawAxisValueChanged(axisIndex, newAxisValue);
+    for (int axis = 0; axis < _axisCount; ++axis) {
+        // Calibration code requires a signal even if the value hasn't changed.
+        _rgAxisValues[axis] = axes.at(axis);
+        emit rawAxisValueChanged(axis, _rgAxisValues[axis]);
     }
 
-    if (!_activeVehicle->joystickEnabled() || _calibrationMode || !_calibrated) {
+    if (generation != _inputGeneration.load() || !_inputVehicle || _calibrationMode || !hasValidCalibration()) {
         return;
     }
 
@@ -609,22 +638,33 @@ void Joystick::_handleAxis()
     float throttle = _adjustRange(_rgAxisValues[axis], _rgCalibration[axis], (_throttleMode == ThrottleModeDownZero) ? false :_deadband);
 
     float gimbalPitch = 0.0f;
-    if (_axisCount > 4) {
+    if (_validFunctionAxis(gimbalPitchFunction)) {
         axis = _rgFunctionAxis[gimbalPitchFunction];
         gimbalPitch = _adjustRange(_rgAxisValues[axis], _rgCalibration[axis],_deadband);
     }
 
     float gimbalYaw = 0.0f;
-    if (_axisCount > 5) {
+    if (_validFunctionAxis(gimbalYawFunction)) {
         axis = _rgFunctionAxis[gimbalYawFunction];
         gimbalYaw = _adjustRange(_rgAxisValues[axis],   _rgCalibration[axis],_deadband);
     }
 
+    const bool centerZero = _throttleMode == ThrottleModeCenterZero && _inputVehicle->supportsThrottleModeCenterZero();
+    // Check calibrated stick positions before the response curves or thrust clamp can hide displacement.
+    const auto rawNormalized = [this](AxisFunction_t function) {
+        const int axis = _rgFunctionAxis[function];
+        return _adjustRange(_rgAxisValues[axis], _rgCalibration[axis], false);
+    };
+    const bool sticksReady = std::abs(rawNormalized(rollFunction)) <= 0.08f
+        && std::abs(rawNormalized(pitchFunction)) <= 0.08f
+        && std::abs(rawNormalized(yawFunction)) <= 0.08f
+        && std::abs(rawNormalized(throttleFunction) - (centerZero ? 0.f : -1.f)) <= 0.08f;
+
     if (_accumulator) {
-        static float throttle_accu = 0.f;
-        throttle_accu += (throttle * (40 / 1000.f)); // for throttle to change from min to max it will take 1000ms (40ms is a loop time)
-        throttle_accu = std::max(static_cast<float>(-1.f), std::min(throttle_accu, static_cast<float>(1.f)));
-        throttle = throttle_accu;
+        if (_activeVehicle) {
+            _throttleAccumulator = std::clamp(_throttleAccumulator + throttle * (40 / 1000.f), -1.f, 1.f);
+        }
+        throttle = _activeVehicle ? _throttleAccumulator : (centerZero ? 0.f : -1.f);
     }
 
     if (_circleCorrection) {
@@ -650,8 +690,8 @@ void Joystick::_handleAxis()
     }
 
     // Adjust throttle to 0:1 range
-    if ((_throttleMode == ThrottleModeCenterZero) && (_activeVehicle->supportsThrottleModeCenterZero())) {
-        if (!_activeVehicle->supportsNegativeThrust() || !_negativeThrust) {
+    if (centerZero) {
+        if (!_inputVehicle->supportsNegativeThrust() || !_negativeThrust) {
             throttle = std::max(0.0f, throttle);
         }
     } else {
@@ -662,105 +702,91 @@ void Joystick::_handleAxis()
 
     // NOTE: The buttonPressedBits going to MANUAL_CONTROL are currently used by ArduSub (and it only handles 16 bits)
     // Set up button bitmap
-    quint64 buttonPressedBits = 0;  ///< Buttons pressed for manualControl signal
-    for (int buttonIndex = 0; buttonIndex < _totalButtonCount; buttonIndex++) {
-        const quint64 buttonBit = static_cast<quint64>(1LL << buttonIndex);
-        if (_rgButtonValues[buttonIndex] != BUTTON_UP) {
-            buttonPressedBits |= buttonBit;
+    quint16 buttons = 0;
+    for (int button = 0; button < std::min(_totalButtonCount, 16); ++button) {
+        if (_rgButtonValues[button] != BUTTON_UP) {
+            buttons |= 1U << button;
         }
     }
 
     emit axisValues(roll, pitch, yaw, throttle);
-
-    const uint16_t shortButtons = static_cast<uint16_t>(buttonPressedBits & 0xFFFF);
-    _activeVehicle->sendJoystickDataThreadSafe(roll, pitch, yaw, throttle, shortButtons);
+    if (generation == _inputGeneration.load()) {
+        joysticks->handlePhysicalInput(this, roll, pitch, yaw, throttle, buttons,
+                                      sticksReady && buttonsReleased && std::abs(throttle) <= 0.08f);
+    }
 }
 
-void Joystick::startPolling(Vehicle* vehicle)
+void Joystick::startPolling()
 {
-    if (vehicle) {
-        if (_activeVehicle) {
-            (void) disconnect(this, &Joystick::setArmed, _activeVehicle, &Vehicle::setArmedShowError);
-            (void) disconnect(this, &Joystick::setVtolInFwdFlight, _activeVehicle, &Vehicle::setVtolInFwdFlight);
-            (void) disconnect(this, &Joystick::setFlightMode, _activeVehicle, &Vehicle::setFlightMode);
-            (void) disconnect(this, &Joystick::gimbalYawLock, _activeVehicle->gimbalController(), &GimbalController::gimbalYawLock);
-            (void) disconnect(this, &Joystick::centerGimbal, _activeVehicle->gimbalController(), &GimbalController::centerGimbal);
-            (void) disconnect(this, &Joystick::gimbalPitchStart, _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStart);
-            (void) disconnect(this, &Joystick::gimbalYawStart, _activeVehicle->gimbalController(), &GimbalController::gimbalYawStart);
-            (void) disconnect(this, &Joystick::gimbalPitchStop, _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStop);
-            (void) disconnect(this, &Joystick::gimbalYawStop, _activeVehicle->gimbalController(), &GimbalController::gimbalYawStop);
-            (void) disconnect(this, &Joystick::emergencyStop, _activeVehicle, &Vehicle::emergencyStop);
-            (void) disconnect(this, &Joystick::gripperAction, _activeVehicle, &Vehicle::setGripperAction);
-            (void) disconnect(this, &Joystick::landingGearDeploy, _activeVehicle, &Vehicle::landingGearDeploy);
-            (void) disconnect(this, &Joystick::landingGearRetract, _activeVehicle, &Vehicle::landingGearRetract);
-            (void) disconnect(this, &Joystick::motorInterlock, _activeVehicle, &Vehicle::motorInterlock);
-            (void) disconnect(_activeVehicle, &Vehicle::flightModesChanged, this, &Joystick::_flightModesChanged);
-        }
-
-        _activeVehicle = vehicle;
-
-        // If joystick is not calibrated, disable it
-        if ((axisCount() != 0) && !_calibrated) {
-            vehicle->setJoystickEnabled(false);
-        }
-
-        // Update qml in case of joystick transition
-        emit calibratedChanged(_calibrated);
-
-        _buildActionList(vehicle);
-
-        if (vehicle->joystickEnabled()) {
-            _pollingStartedForCalibration = false;
-            (void) connect(this, &Joystick::setArmed, _activeVehicle, &Vehicle::setArmedShowError);
-            (void) connect(this, &Joystick::setVtolInFwdFlight, _activeVehicle, &Vehicle::setVtolInFwdFlight);
-            (void) connect(this, &Joystick::setFlightMode, _activeVehicle, &Vehicle::setFlightMode);
-            (void) connect(this, &Joystick::gimbalYawLock, _activeVehicle->gimbalController(), &GimbalController::gimbalYawLock);
-            (void) connect(this, &Joystick::centerGimbal, _activeVehicle->gimbalController(), &GimbalController::centerGimbal);
-            (void) connect(this, &Joystick::gimbalPitchStart,   _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStart);
-            (void) connect(this, &Joystick::gimbalYawStart,     _activeVehicle->gimbalController(), &GimbalController::gimbalYawStart);
-            (void) connect(this, &Joystick::gimbalPitchStop,    _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStop);
-            (void) connect(this, &Joystick::gimbalYawStop,      _activeVehicle->gimbalController(), &GimbalController::gimbalYawStop);
-            (void) connect(this, &Joystick::emergencyStop, _activeVehicle, &Vehicle::emergencyStop);
-            (void) connect(this, &Joystick::gripperAction, _activeVehicle, &Vehicle::setGripperAction);
-            (void) connect(this, &Joystick::landingGearDeploy, _activeVehicle, &Vehicle::landingGearDeploy);
-            (void) connect(this, &Joystick::landingGearRetract, _activeVehicle, &Vehicle::landingGearRetract);
-            (void) connect(this, &Joystick::motorInterlock, _activeVehicle, &Vehicle::motorInterlock);
-            (void) connect(_activeVehicle, &Vehicle::flightModesChanged, this, &Joystick::_flightModesChanged);
-        }
-    }
-
     if (!isRunning()) {
         _exitThread = false;
+        _axisTime.invalidate();
         start();
     }
 }
 
 void Joystick::stopPolling()
 {
-    if (!isRunning()) {
-        _activeVehicle = nullptr;
+    invalidateInput();
+    _exitThread = true;
+}
+
+void Joystick::invalidateInput()
+{
+    ++_inputGeneration;
+    _throttleAccumulator = _throttleMode == ThrottleModeCenterZero ? 0.f : -1.f;
+}
+
+void Joystick::setControlledVehicle(Vehicle *vehicle)
+{
+    if (_activeVehicle == vehicle) {
         return;
     }
 
-    if (_activeVehicle && _activeVehicle->joystickEnabled()) {
-        (void) disconnect(this, &Joystick::setArmed, _activeVehicle, &Vehicle::setArmedShowError);
-        (void) disconnect(this, &Joystick::setVtolInFwdFlight, _activeVehicle, &Vehicle::setVtolInFwdFlight);
-        (void) disconnect(this, &Joystick::setFlightMode, _activeVehicle, &Vehicle::setFlightMode);
-        (void) disconnect(this, &Joystick::gimbalYawLock, _activeVehicle->gimbalController(), &GimbalController::gimbalYawLock);
-        (void) disconnect(this, &Joystick::centerGimbal, _activeVehicle->gimbalController(), &GimbalController::centerGimbal);
-        (void) disconnect(this, &Joystick::gimbalPitchStart, _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStart);
-        (void) disconnect(this, &Joystick::gimbalYawStart, _activeVehicle->gimbalController(), &GimbalController::gimbalYawStart);
-        (void) disconnect(this, &Joystick::gimbalPitchStop, _activeVehicle->gimbalController(), &GimbalController::gimbalPitchStop);
-        (void) disconnect(this, &Joystick::gimbalYawStop, _activeVehicle->gimbalController(), &GimbalController::gimbalYawStop);
-        (void) disconnect(this, &Joystick::gripperAction, _activeVehicle, &Vehicle::setGripperAction);
-        (void) disconnect(this, &Joystick::landingGearDeploy, _activeVehicle, &Vehicle::landingGearDeploy);
-        (void) disconnect(this, &Joystick::landingGearRetract, _activeVehicle, &Vehicle::landingGearRetract);
-        (void) disconnect(this, &Joystick::motorInterlock, _activeVehicle, &Vehicle::motorInterlock);
-        (void) disconnect(_activeVehicle, &Vehicle::flightModesChanged, this, &Joystick::_flightModesChanged);
-        _activeVehicle = nullptr;
+    if (_activeVehicle) {
+        if (QGCCameraManager *camera = _activeVehicle->cameraManager()) {
+            camera->setJoystickControl(nullptr);
+        }
+        disconnect(this, nullptr, _activeVehicle, nullptr);
+        disconnect(this, nullptr, _activeVehicle->gimbalController(), nullptr);
+    }
+    _activeVehicle = vehicle;
+    if (!vehicle) {
+        return;
     }
 
-    _exitThread = true;
+    connect(this, &Joystick::setArmed, vehicle, &Vehicle::setArmedShowError);
+    connect(this, &Joystick::setVtolInFwdFlight, vehicle, &Vehicle::setVtolInFwdFlight);
+    connect(this, &Joystick::setFlightMode, vehicle, &Vehicle::setFlightMode);
+    connect(this, &Joystick::emergencyStop, vehicle, &Vehicle::emergencyStop);
+    connect(this, &Joystick::gripperAction, vehicle, &Vehicle::setGripperAction);
+    connect(this, &Joystick::landingGearDeploy, vehicle, &Vehicle::landingGearDeploy);
+    connect(this, &Joystick::landingGearRetract, vehicle, &Vehicle::landingGearRetract);
+    connect(this, &Joystick::motorInterlock, vehicle, &Vehicle::motorInterlock);
+
+    GimbalController *const gimbal = vehicle->gimbalController();
+    connect(this, &Joystick::gimbalYawLock, gimbal, &GimbalController::gimbalYawLock);
+    connect(this, &Joystick::centerGimbal, gimbal, &GimbalController::centerGimbal);
+    connect(this, &Joystick::gimbalPitchStart, gimbal, &GimbalController::gimbalPitchStart);
+    connect(this, &Joystick::gimbalYawStart, gimbal, &GimbalController::gimbalYawStart);
+    connect(this, &Joystick::gimbalPitchStop, gimbal, &GimbalController::gimbalPitchStop);
+    connect(this, &Joystick::gimbalYawStop, gimbal, &GimbalController::gimbalYawStop);
+    if (QGCCameraManager *camera = vehicle->cameraManager()) {
+        camera->setJoystickControl(this);
+    }
+}
+
+void Joystick::releaseContinuousActions(bool sendStop)
+{
+    if (!_activeVehicle) {
+        return;
+    }
+
+    QScopedValueRollback joystickAction(_activeVehicle->_dispatchingJoystickAction, true);
+    _activeVehicle->gimbalController()->stopJoystickMovement(sendStop);
+    if (std::exchange(_zoomMoving, false) && sendStop) {
+        emit stopContinuousZoom();
+    }
 }
 
 void Joystick::setCalibration(int axis, const Calibration_t &calibration)
@@ -980,21 +1006,21 @@ void Joystick::setButtonFrequency(float val)
 
 void Joystick::setCalibrationMode(bool calibrating)
 {
-    _calibrationMode = calibrating;
-    if (calibrating && !isRunning()) {
-        _pollingStartedForCalibration = true;
-        startPolling(MultiVehicleManager::instance()->activeVehicle());
-    } else if (_pollingStartedForCalibration) {
-        stopPolling();
+    if (_calibrationMode != calibrating) {
+        _calibrationMode = calibrating;
+        invalidateInput();
+        emit calibrationModeChanged();
     }
 }
 
 void Joystick::_executeButtonAction(const QString &action, bool buttonDown)
 {
-    if (!_activeVehicle || !_activeVehicle->joystickEnabled() || (action == _buttonActionNone)) {
+    if (!_activeVehicle || _calibrationMode || !hasValidCalibration() || action == _buttonActionNone
+        || !JoystickManager::instance()->canDispatchPhysicalInput(this, _activeVehicle)) {
         return;
     }
 
+    QScopedValueRollback joystickAction(_activeVehicle->_dispatchingJoystickAction, true);
     if (action == _buttonActionArm) {
         if (buttonDown) {
             emit setArmed(true);
@@ -1021,8 +1047,10 @@ void Joystick::_executeButtonAction(const QString &action, bool buttonDown)
         }
     } else if ((action == _buttonActionContinuousZoomIn) || (action == _buttonActionContinuousZoomOut)) {
         if (buttonDown) {
+            _zoomMoving = true;
             emit startContinuousZoom((action == _buttonActionContinuousZoomIn) ? 1 : -1);
         } else {
+            _zoomMoving = false;
             emit stopContinuousZoom();
         }
     } else if ((action == _buttonActionStepZoomIn) || (action == _buttonActionStepZoomOut)) {

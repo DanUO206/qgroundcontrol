@@ -76,6 +76,40 @@ Rectangle {
             Layout.preferredHeight: viewButtonRow.height
         }
 
+        ColumnLayout {
+            Layout.alignment: Qt.AlignVCenter
+            spacing: 0
+
+            QGCComboBox {
+                id: controlVehicleSelector
+                objectName: "controlVehicleSelector"
+                Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 21
+                sizeToContents: true
+                model: joystickManager.controlTargets
+                textRole: "label"
+                valueRole: "id"
+                currentIndex: indexOfValue(joystickManager.requestedControlId)
+                alternateText: joystickManager.controlOwnerId
+                    ? qsTr("Joystick • SYSID %1").arg(joystickManager.controlOwnerId)
+                    : qsTr("Joystick • No control")
+                onActivated: (index) => joystickManager.requestControlVehicle(valueAt(index))
+                Accessible.name: alternateText
+            }
+
+            QGCLabel {
+                Layout.preferredWidth: controlVehicleSelector.width
+                id: controlVehicleStatus
+                text: joystickManager.requestedControlId && !joystickManager.controlOwnerId
+                    ? qsTr("SYSID %1: %2").arg(joystickManager.requestedControlId).arg(joystickManager.controlStatus)
+                    : joystickManager.controlStatus
+                font.pointSize: ScreenTools.smallFontPointSize
+                elide: Text.ElideRight
+                ToolTip.visible: statusHover.hovered
+                ToolTip.text: text
+                HoverHandler { id: statusHover }
+            }
+        }
+
         QGCButton {
             id:                 disconnectButton
             text:               qsTr("Disconnect")

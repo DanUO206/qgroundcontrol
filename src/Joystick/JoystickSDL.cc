@@ -12,16 +12,20 @@
 
 #include <QtCore/QFile>
 #include <QtCore/QIODevice>
+#include <QtCore/QSet>
 #include <QtCore/QTextStream>
 
 #include <SDL.h>
 
+#include <algorithm>
+
 QGC_LOGGING_CATEGORY(JoystickSDLLog, "qgc.joystick.joysticksdl")
 
-JoystickSDL::JoystickSDL(const QString &name, int axisCount, int buttonCount, int hatCount, int index, bool isGameController, QObject *parent)
+JoystickSDL::JoystickSDL(const QString &name, int axisCount, int buttonCount, int hatCount, int index, int instanceId, bool isGameController, QObject *parent)
     : Joystick(name, axisCount, buttonCount, hatCount, parent)
     , _isGameController(isGameController)
     , _index(index)
+    , _instanceId(instanceId)
 {
     // qCDebug(JoystickSDLLog) << Q_FUNC_INFO << this;
 
@@ -56,20 +60,24 @@ QMap<QString, Joystick*> JoystickSDL::discover()
 
     qCDebug(JoystickSDLLog) << "Discovering joysticks";
 
-    for (int i = 0; i < SDL_NumJoysticks(); i++) {
+    const int deviceCount = SDL_NumJoysticks();
+    QSet<int> connectedIds;
+    for (int i = 0; i < deviceCount; ++i) {
+        connectedIds.insert(SDL_JoystickGetDeviceInstanceID(i));
+    }
+    for (int i = 0; i < deviceCount; ++i) {
         QString name = SDL_JoystickNameForIndex(i);
-        if (ret.contains(name)) {
-            newRet[name] = ret[name];
-            JoystickSDL *const joystick = static_cast<JoystickSDL*>(newRet[name]);
-            if (joystick->index() != i) {
-                joystick->setIndex(i); // This joystick index has been remapped by SDL
-            }
-
-            // Anything left in ret after we exit the loop has been removed (unplugged) and needs to be cleaned up.
-            // We will handle that in JoystickManager in case the removed joystick was in use.
-            (void) ret.remove(name);
-
-            qCDebug(JoystickSDLLog) << "Skipping duplicate" << name;
+        const SDL_JoystickID instanceId = SDL_JoystickGetDeviceInstanceID(i);
+        if (instanceId < 0) {
+            continue;
+        }
+        const auto existing = std::find_if(ret.cbegin(), ret.cend(), [instanceId](Joystick *entry) {
+            return static_cast<JoystickSDL *>(entry)->_instanceId == instanceId;
+        });
+        if (existing != ret.cend()) {
+            auto *const joystick = static_cast<JoystickSDL *>(existing.value());
+            joystick->setIndex(i);
+            newRet.insert(existing.key(), joystick);
             continue;
         }
 
@@ -97,11 +105,15 @@ QMap<QString, Joystick*> JoystickSDL::discover()
         // receiver. Using GUID does not help, all of these devices present the same GUID.
         const QString originalName = name;
         uint8_t duplicateIdx = 1;
-        while (newRet[name]) {
+        const auto nameInUse = [&](const QString &candidate) {
+            auto *const old = static_cast<JoystickSDL *>(ret.value(candidate));
+            return newRet.contains(candidate) || (old && connectedIds.contains(old->_instanceId));
+        };
+        while (nameInUse(name)) {
             name = QString("%1 %2").arg(originalName).arg(duplicateIdx++);
         }
 
-        newRet[name] = new JoystickSDL(name, qMax(0, axisCount), qMax(0, buttonCount), qMax(0, hatCount), i, isGameController);
+        newRet[name] = new JoystickSDL(name, qMax(0, axisCount), qMax(0, buttonCount), qMax(0, hatCount), i, instanceId, isGameController);
     }
 
     if (newRet.isEmpty()) {
@@ -123,6 +135,10 @@ bool JoystickSDL::_open()
 
     if (!_sdlJoystick) {
         qCWarning(JoystickSDLLog) << "SDL_JoystickOpen failed:" << SDL_GetError();
+        return false;
+    }
+    if (SDL_JoystickInstanceID(_sdlJoystick) != _instanceId) {
+        _close();
         return false;
     }
 
@@ -158,7 +174,7 @@ bool JoystickSDL::_update()
         SDL_JoystickUpdate();
     }
 
-    return true;
+    return SDL_JoystickGetAttached(_sdlJoystick) == SDL_TRUE;
 }
 
 bool JoystickSDL::_getButton(int i) const

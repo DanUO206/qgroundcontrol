@@ -79,6 +79,7 @@ private:
     GstElement *_makeFileSink(const QString &videoFile, FILE_FORMAT format);
 
     void _onNewSourcePad(GstPad *pad);
+    bool _startDecoderIfReady();
     void _onNewDecoderPad(GstPad *pad);
     bool _addDecoder(GstElement *src);
     bool _addVideoSink(GstPad *pad);
@@ -114,6 +115,7 @@ private:
     GstElement *_tee = nullptr;
     GstElement *_videoSink = nullptr;
     GstVideoWorker *_worker = nullptr;
+    std::atomic<quint64> _pipelineGeneration = 0;
     gulong _teeProbeId = 0;
     gulong _videoSinkProbeId = 0;
 

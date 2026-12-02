@@ -56,7 +56,7 @@ void GstVideoReceiver::start(uint32_t timeout)
     }
 
     if (_pipeline) {
-        qCDebug(GstVideoReceiverLog) << "Already running!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Already running!";
         _dispatchSignal([this]() { emit onStartComplete(STATUS_INVALID_STATE); });
         return;
     }
@@ -67,10 +67,11 @@ void GstVideoReceiver::start(uint32_t timeout)
         return;
     }
 
+    ++_pipelineGeneration;
     _timeout = timeout;
     _buffer = lowLatency() ? -1 : 0;
 
-    qCDebug(GstVideoReceiverLog) << "Starting" << _uri << ", lowLatency" << lowLatency() << ", timeout" << _timeout;
+    qCDebug(GstVideoReceiverLog) << "Starting" << ", lowLatency" << lowLatency() << ", timeout" << _timeout;
 
     _endOfStream = false;
 
@@ -192,7 +193,9 @@ void GstVideoReceiver::start(uint32_t timeout)
             gst_clear_object(&bus);
         }
 
-        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-initial");
+        if (!_h264Only) {
+            GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-initial");
+        }
         running = (gst_element_set_state(_pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE);
     } while(0);
 
@@ -203,6 +206,7 @@ void GstVideoReceiver::start(uint32_t timeout)
             (void) gst_element_set_state(_pipeline, GST_STATE_NULL);
             gst_clear_object(&_pipeline);
         }
+        _teeProbeId = 0;
 
         if (!pipelineUp) {
             gst_clear_object(&_recorderValve);
@@ -213,12 +217,19 @@ void GstVideoReceiver::start(uint32_t timeout)
             gst_clear_object(&_source);
         }
 
+        _recorderValve = nullptr;
+        _decoderValve = nullptr;
+        _tee = nullptr;
+        _source = nullptr;
+
         // Rate limit restarts on failure. This sleep is OK because we're in the video worker thread.
         QThread::sleep(1);
         _dispatchSignal([this]() { emit onStartComplete(STATUS_FAIL); });
     } else {
-        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-started");
-        qCDebug(GstVideoReceiverLog) << "Started" << _uri;
+        if (!_h264Only) {
+            GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-started");
+        }
+        qCDebug(GstVideoReceiverLog) << "Started";
 
         _dispatchSignal([this]() { emit onStartComplete(STATUS_OK); });
     }
@@ -231,12 +242,11 @@ void GstVideoReceiver::stop()
         return;
     }
 
-    if (_uri.isEmpty()) {
-        qCWarning(GstVideoReceiverLog) << "Stop called on empty URI";
+    if (!_pipeline) {
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "Stopping" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Stopping";
 
     if (_teeProbeId != 0) {
         GstPad *sinkpad = gst_element_get_static_pad(_tee, "sink");
@@ -259,7 +269,7 @@ void GstVideoReceiver::stop()
             if (!recordingValveClosed) {
                 (void) gst_element_send_event(_pipeline, gst_event_new_eos());
 
-                GstMessage *msg = gst_bus_timed_pop_filtered(bus, GST_CLOCK_TIME_NONE, (GstMessageType)(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+                GstMessage *msg = gst_bus_timed_pop_filtered(bus, 2 * GST_SECOND, (GstMessageType)(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
                 if (msg) {
                     switch (GST_MESSAGE_TYPE(msg)) {
                     case GST_MESSAGE_EOS:
@@ -294,7 +304,9 @@ void GstVideoReceiver::stop()
             _shutdownDecodingBranch();
         }
 
-        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-stopped");
+        if (!_h264Only) {
+            GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-stopped");
+        }
 
         gst_clear_object(&_pipeline);
         _pipeline = nullptr;
@@ -308,14 +320,14 @@ void GstVideoReceiver::stop()
 
         if (_streaming) {
             _streaming = false;
-            qCDebug(GstVideoReceiverLog) << "Streaming stopped" << _uri;
-            _dispatchSignal([this]() { emit streamingChanged(_streaming); });
+            qCDebug(GstVideoReceiverLog) << "Streaming stopped";
+            _dispatchSignal([this]() { emit streamingChanged(false); });
         } else {
-            qCDebug(GstVideoReceiverLog) << "Streaming did not start" << _uri;
+            qCDebug(GstVideoReceiverLog) << "Streaming did not start";
         }
     }
 
-    qCDebug(GstVideoReceiverLog) << "Stopped" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Stopped";
 
     _dispatchSignal([this]() { emit onStopComplete(STATUS_OK); });
 }
@@ -323,7 +335,7 @@ void GstVideoReceiver::stop()
 void GstVideoReceiver::startDecoding(void *sink)
 {
     if (!sink) {
-        qCCritical(GstVideoReceiverLog) << "VideoSink is NULL" << _uri;
+        qCCritical(GstVideoReceiverLog) << "VideoSink is NULL";
         return;
     }
 
@@ -332,20 +344,21 @@ void GstVideoReceiver::startDecoding(void *sink)
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "Starting decoding" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Starting decoding";
 
     if (!_widget) {
-        qCDebug(GstVideoReceiverLog) << "Video Widget is NULL" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Video Widget is NULL";
         _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_FAIL); });
         return;
     }
 
     if (!_pipeline) {
-        gst_clear_object(&_videoSink);
+        _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_INVALID_STATE); });
+        return;
     }
 
     if (_videoSink || _decoding) {
-        qCDebug(GstVideoReceiverLog) << "Already decoding!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Already decoding!";
         _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_INVALID_STATE); });
         return;
     }
@@ -353,7 +366,7 @@ void GstVideoReceiver::startDecoding(void *sink)
     GstElement *videoSink = GST_ELEMENT(sink);
     GstPad *pad = gst_element_get_static_pad(videoSink, "sink");
     if (!pad) {
-        qCCritical(GstVideoReceiverLog) << "Unable to find sink pad of video sink" << _uri;
+        qCCritical(GstVideoReceiverLog) << "Unable to find sink pad of video sink";
         _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_FAIL); });
         return;
     }
@@ -369,24 +382,23 @@ void GstVideoReceiver::startDecoding(void *sink)
 
     _removingDecoder = false;
 
-    if (!_streaming) {
-        _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_OK); });
-        return;
+    const STATUS status = _startDecoderIfReady() ? STATUS_OK : STATUS_FAIL;
+    _dispatchSignal([this, status]() { emit onStartDecodingComplete(status); });
+}
+
+bool GstVideoReceiver::_startDecoderIfReady()
+{
+    if (!_streaming || !_videoSink || _decoder) {
+        return true;
     }
 
     if (!_addDecoder(_decoderValve)) {
-        qCCritical(GstVideoReceiverLog) << "_addDecoder() failed" << _uri;
-        _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_FAIL); });
-        return;
+        qCCritical(GstVideoReceiverLog) << "_addDecoder() failed";
+        return false;
     }
 
-    g_object_set(_decoderValve,
-                 "drop", FALSE,
-                 nullptr);
-
-    qCDebug(GstVideoReceiverLog) << "Decoding started" << _uri;
-
-    _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_OK); });
+    g_object_set(_decoderValve, "drop", FALSE, nullptr);
+    return true;
 }
 
 void GstVideoReceiver::stopDecoding()
@@ -396,10 +408,10 @@ void GstVideoReceiver::stopDecoding()
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "Stopping decoding" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Stopping decoding";
 
     if (!_pipeline || !_decoding) {
-        qCDebug(GstVideoReceiverLog) << "Not decoding!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Not decoding!";
         _dispatchSignal([this]() { emit onStopDecodingComplete(STATUS_INVALID_STATE); });
         return;
     }
@@ -425,25 +437,25 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "Starting recording" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Starting recording";
 
     if (!_pipeline) {
-        qCDebug(GstVideoReceiverLog) << "Streaming is not active!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Streaming is not active!";
         _dispatchSignal([this](){ emit onStartRecordingComplete(STATUS_INVALID_STATE); });
         return;
     }
 
     if (_recording) {
-        qCDebug(GstVideoReceiverLog) << "Already recording!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Already recording!";
         _dispatchSignal([this]() { emit onStartRecordingComplete(STATUS_INVALID_STATE); });
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "New video file:" << videoFile << _uri;
+    qCDebug(GstVideoReceiverLog) << "New video file:" << videoFile;
 
     _fileSink = _makeFileSink(videoFile, format);
     if (!_fileSink) {
-        qCCritical(GstVideoReceiverLog) << "_makeFileSink() failed" << _uri;
+        qCCritical(GstVideoReceiverLog) << "_makeFileSink() failed";
         _dispatchSignal([this]() { emit onStartRecordingComplete(STATUS_FAIL); });
         return;
     }
@@ -455,21 +467,23 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
     gst_bin_add(GST_BIN(_pipeline), _fileSink);
 
     if (!gst_element_link(_recorderValve, _fileSink)) {
-        qCCritical(GstVideoReceiverLog) << "Failed to link valve and file sink" << _uri;
+        qCCritical(GstVideoReceiverLog) << "Failed to link valve and file sink";
         _dispatchSignal([this]() { emit onStartRecordingComplete(STATUS_FAIL); });
         return;
     }
 
     (void) gst_element_sync_state_with_parent(_fileSink);
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-filesink");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-filesink");
+    }
 
     // Install a probe on the recording branch to drop buffers until we hit our first keyframe
     // When we hit our first keyframe, we can offset the timestamps appropriately according to the first keyframe time
     // This will ensure the first frame is a keyframe at t=0, and decoding can begin immediately on playback
     GstPad *probepad = gst_element_get_static_pad(_recorderValve, "src");
     if (!probepad) {
-        qCCritical(GstVideoReceiverLog) << "gst_element_get_static_pad() failed" << _uri;
+        qCCritical(GstVideoReceiverLog) << "gst_element_get_static_pad() failed";
         _dispatchSignal([this]() { emit onStartRecordingComplete(STATUS_FAIL); });
         return;
     }
@@ -483,7 +497,7 @@ void GstVideoReceiver::startRecording(const QString &videoFile, FILE_FORMAT form
 
     _recordingOutput = videoFile;
     _recording = true;
-    qCDebug(GstVideoReceiverLog) << "Recording started" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Recording started";
     _dispatchSignal([this]() {
         emit onStartRecordingComplete(STATUS_OK);
         emit recordingChanged(_recording);
@@ -497,10 +511,10 @@ void GstVideoReceiver::stopRecording()
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "Stopping recording" << _uri;
+    qCDebug(GstVideoReceiverLog) << "Stopping recording";
 
     if (!_pipeline || !_recording) {
-        qCDebug(GstVideoReceiverLog) << "Not recording!" << _uri;
+        qCDebug(GstVideoReceiverLog) << "Not recording!";
         _dispatchSignal([this]() { emit onStopRecordingComplete(STATUS_INVALID_STATE); });
         return;
     }
@@ -526,7 +540,7 @@ void GstVideoReceiver::takeScreenshot(const QString &imageFile)
         return;
     }
 
-    qCDebug(GstVideoReceiverLog) << "taking screenshot" << _uri;
+    qCDebug(GstVideoReceiverLog) << "taking screenshot";
 
     // FIXME: record screenshot here
     _dispatchSignal([this]() { emit onTakeScreenshotComplete(STATUS_NOT_IMPLEMENTED); });
@@ -540,25 +554,22 @@ void GstVideoReceiver::_watchdog()
         }
 
         const qint64 now = QDateTime::currentSecsSinceEpoch();
-        if (_lastSourceFrameTime == 0) {
-            _lastSourceFrameTime = now;
-        }
-
-        qint64 elapsed = now - _lastSourceFrameTime;
+        qint64 firstSourceFrame = 0;
+        _lastSourceFrameTime.compare_exchange_strong(firstSourceFrame, now);
+        qint64 elapsed = now - _lastSourceFrameTime.load();
         if (elapsed > _timeout) {
-            qCDebug(GstVideoReceiverLog) << "Stream timeout, no frames for" << elapsed << _uri;
+            qCDebug(GstVideoReceiverLog) << "Stream timeout, no frames for" << elapsed;
             _dispatchSignal([this]() { emit timeout(); });
             stop();
+            return;
         }
 
-        if (_decoding && !_removingDecoder) {
-            if (_lastVideoFrameTime == 0) {
-                _lastVideoFrameTime = now;
-            }
-
-            elapsed = now - _lastVideoFrameTime;
+        if (_streaming && _videoSink && !_removingDecoder) {
+            qint64 firstVideoFrame = 0;
+            _lastVideoFrameTime.compare_exchange_strong(firstVideoFrame, now);
+            elapsed = now - _lastVideoFrameTime.load();
             if (elapsed > (_timeout * 2)) {
-                qCDebug(GstVideoReceiverLog) << "Video decoder timeout, no frames for" << elapsed << _uri;
+                qCDebug(GstVideoReceiverLog) << "Video decoder timeout, no frames for" << elapsed;
                 _dispatchSignal([this]() { emit timeout(); });
                 stop();
             }
@@ -649,7 +660,7 @@ GstElement *GstVideoReceiver::_makeSource(const QString &input)
     do {
         if (isRtsp) {
             if (!GStreamer::is_valid_rtsp_uri(input.toUtf8().constData())) {
-                qCCritical(GstVideoReceiverLog) << "Invalid RTSP URI:" << input;
+                qCCritical(GstVideoReceiverLog) << "Invalid RTSP URI";
                 break;
             }
 
@@ -659,10 +670,32 @@ GstElement *GstVideoReceiver::_makeSource(const QString &input)
                 break;
             }
 
-            g_object_set(source,
-                         "location", input.toUtf8().constData(),
-                         "latency", 25,
-                         nullptr);
+            const QByteArray location = sourceUrl.toEncoded(QUrl::RemoveUserInfo);
+            g_object_set(source, "location", location.constData(), "latency", 25, nullptr);
+            if (!sourceUrl.userName().isEmpty()) {
+                const QByteArray username = sourceUrl.userName().toUtf8();
+                const QByteArray password = sourceUrl.password().toUtf8();
+                g_object_set(source, "user-id", username.constData(), "user-pw", password.constData(), nullptr);
+            }
+
+            if (_h264Only) {
+                (void) g_signal_connect(source, "select-stream", G_CALLBACK(+[](GstElement *element, guint index, GstCaps *caps, gpointer) -> gboolean {
+                    static constexpr auto selectedStreamKey = "qgc-selected-h264-stream";
+                    if (!caps || gst_caps_is_empty(caps) || gst_caps_is_any(caps)) {
+                        return FALSE;
+                    }
+                    const GstStructure *format = gst_caps_get_structure(caps, 0);
+                    if (g_strcmp0(gst_structure_get_string(format, "media"), "video") != 0
+                        || g_strcmp0(gst_structure_get_string(format, "encoding-name"), "H264") != 0) {
+                        return FALSE;
+                    }
+                    const guint selected = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(element), selectedStreamKey));
+                    if (!selected) {
+                        g_object_set_data(G_OBJECT(element), selectedStreamKey, GUINT_TO_POINTER(index + 1));
+                    }
+                    return !selected || selected == index + 1;
+                }), nullptr);
+            }
         } else if (isTcpMPEGTS) {
             source = gst_element_factory_make("tcpclientsrc", "source");
             if (!source) {
@@ -684,9 +717,10 @@ GstElement *GstVideoReceiver::_makeSource(const QString &input)
             }
 
             const QString uri = QStringLiteral("udp://%1:%2").arg(sourceUrl.host(), QString::number(sourceUrl.port()));
-            g_object_set(source,
-                         "uri", uri.toUtf8().constData(),
-                         nullptr);
+            g_object_set(source, "uri", uri.toUtf8().constData(), nullptr);
+            if (_h264Only) {
+                g_object_set(source, "reuse", FALSE, nullptr);
+            }
 
             GstCaps *caps = nullptr;
             if (isUdp264) {
@@ -893,36 +927,31 @@ void GstVideoReceiver::_onNewSourcePad(GstPad *pad)
         return;
     }
 
-    if (!_streaming) {
-        _streaming = true;
-        qCDebug(GstVideoReceiverLog) << "Streaming started" << _uri;
-        _dispatchSignal([this]() { emit streamingChanged(_streaming); });
-    }
-
     (void) gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, _eosProbe, this, nullptr);
-    if (!_videoSink) {
-        return;
-    }
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-new-source-pad");
-
-    if (!_addDecoder(_decoderValve)) {
-        qCCritical(GstVideoReceiverLog) << "_addDecoder() failed";
-        return;
-    }
-
-    g_object_set(_decoderValve,
-                 "drop", FALSE,
-                 nullptr);
-
-    qCDebug(GstVideoReceiverLog) << "Decoding started" << _uri;
+    const quint64 generation = _pipelineGeneration.load();
+    _worker->dispatch([this, generation]() {
+        if (!_pipeline || _pipelineGeneration != generation) {
+            return;
+        }
+        if (!_streaming) {
+            _streaming = true;
+            qCDebug(GstVideoReceiverLog) << "Streaming started";
+            _dispatchSignal([this]() { emit streamingChanged(true); });
+        }
+        if (!_startDecoderIfReady()) {
+            _dispatchSignal([this]() { emit onStartDecodingComplete(STATUS_FAIL); });
+        }
+    });
 }
 
 void GstVideoReceiver::_onNewDecoderPad(GstPad *pad)
 {
-    qCDebug(GstVideoReceiverLog) << "_onNewDecoderPad" << _uri;
+    qCDebug(GstVideoReceiverLog) << "_onNewDecoderPad";
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-new-decoder-pad");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-new-decoder-pad");
+    }
 
     if (!_addVideoSink(pad)) {
         qCCritical(GstVideoReceiverLog) << "_addVideoSink() failed";
@@ -960,7 +989,9 @@ bool GstVideoReceiver::_addDecoder(GstElement *src)
     (void) gst_bin_add(GST_BIN(_pipeline), _decoder);
     (void) gst_element_sync_state_with_parent(_decoder);
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-decoder");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-decoder");
+    }
 
     if (!gst_element_link(src, _decoder)) {
         qCCritical(GstVideoReceiverLog) << "Unable to link decoder";
@@ -1016,19 +1047,24 @@ bool GstVideoReceiver::_addVideoSink(GstPad *pad)
 
     (void) gst_element_sync_state_with_parent(_videoSink);
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-videosink");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-with-videosink");
+    }
 
     if (_decoderValve) {
         // Extracting video size from source is more guaranteed
         GstPad *valveSrcPad = gst_element_get_static_pad(_decoderValve, "src");
-        const GstCaps *valveSrcPadCaps = gst_pad_query_caps(valveSrcPad, nullptr);
-        const GstStructure *structure = gst_caps_get_structure(valveSrcPadCaps, 0);
-        if (structure) {
-            gint width, height;
+        GstCaps *valveSrcPadCaps = gst_pad_query_caps(valveSrcPad, nullptr);
+        if (valveSrcPadCaps && !gst_caps_is_empty(valveSrcPadCaps) && !gst_caps_is_any(valveSrcPadCaps)) {
+            const GstStructure *structure = gst_caps_get_structure(valveSrcPadCaps, 0);
+            gint width = 0;
+            gint height = 0;
             (void) gst_structure_get_int(structure, "width", &width);
             (void) gst_structure_get_int(structure, "height", &height);
             _dispatchSignal([this, width, height]() { emit videoSizeChanged(QSize(width, height)); });
         }
+        gst_clear_caps(&valveSrcPadCaps);
+        gst_clear_object(&valveSrcPad);
     } else {
         _dispatchSignal([this]() { emit videoSizeChanged(QSize()); });
     }
@@ -1045,10 +1081,9 @@ void GstVideoReceiver::_noteTeeFrame()
 void GstVideoReceiver::_noteVideoSinkFrame()
 {
     _lastVideoFrameTime = QDateTime::currentSecsSinceEpoch();
-    if (!_decoding) {
-        _decoding = true;
+    if (!_decoding.exchange(true)) {
         qCDebug(GstVideoReceiverLog) << "Decoding started";
-        _dispatchSignal([this]() { emit decodingChanged(_decoding); });
+        _dispatchSignal([this]() { emit decodingChanged(true); });
     }
 }
 
@@ -1131,13 +1166,14 @@ void GstVideoReceiver::_shutdownDecodingBranch()
 
     _removingDecoder = false;
 
-    if (_decoding) {
-        _decoding = false;
+    if (_decoding.exchange(false)) {
         qCDebug(GstVideoReceiverLog) << "Decoding stopped";
-        _dispatchSignal([this]() { emit decodingChanged(_decoding); });
+        _dispatchSignal([this]() { emit decodingChanged(false); });
     }
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-decoding-stopped");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-decoding-stopped");
+    }
 }
 
 void GstVideoReceiver::_shutdownRecordingBranch()
@@ -1154,7 +1190,9 @@ void GstVideoReceiver::_shutdownRecordingBranch()
         _dispatchSignal([this]() { emit recordingChanged(_recording); });
     }
 
-    GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-recording-stopped");
+    if (!_h264Only) {
+        GST_DEBUG_BIN_TO_DOT_FILE(GST_BIN(_pipeline), GST_DEBUG_GRAPH_SHOW_ALL, "pipeline-recording-stopped");
+    }
 }
 
 bool GstVideoReceiver::_needDispatch()
@@ -1164,16 +1202,7 @@ bool GstVideoReceiver::_needDispatch()
 
 void GstVideoReceiver::_dispatchSignal(Task emitter)
 {
-    _signalDepth += 1;
-
-    // QElapsedTimer timer;
-    // timer.start();
-
     emitter();
-
-    // qCDebug(GstVideoReceiverLog) << "Task took" << timer.elapsed() << "ms";
-
-    _signalDepth -= 1;
 }
 
 gboolean GstVideoReceiver::_onBusMessage(GstBus * /* bus */, GstMessage *msg, gpointer data)
@@ -1187,32 +1216,34 @@ gboolean GstVideoReceiver::_onBusMessage(GstBus * /* bus */, GstMessage *msg, gp
 
     switch (GST_MESSAGE_TYPE(msg)) {
     case GST_MESSAGE_ERROR: {
-        gchar *debug;
-        GError *error;
-        gst_message_parse_error(msg, &error, &debug);
+        GError *error = nullptr;
+        gst_message_parse_error(msg, &error, nullptr);
 
-        if (debug) {
-            qCDebug(GstVideoReceiverLog) << "GStreamer debug:" << debug;
-            g_clear_pointer(&debug, g_free);
-        }
-
+        // GStreamer diagnostics can include the complete RTSP URL.
         if (error) {
-            qCCritical(GstVideoReceiverLog) << "GStreamer error:" << error->message;
+            qCCritical(GstVideoReceiverLog) << "GStreamer error:" << g_quark_to_string(error->domain) << error->code;
             g_clear_error(&error);
         }
 
-        pThis->_worker->dispatch([pThis]() {
-            qCDebug(GstVideoReceiverLog) << "Stopping because of error";
-            pThis->stop();
+        const quint64 generation = pThis->_pipelineGeneration.load();
+        pThis->_worker->dispatch([pThis, generation]() {
+            if (pThis->_pipeline && pThis->_pipelineGeneration == generation) {
+                qCDebug(GstVideoReceiverLog) << "Stopping because of error";
+                pThis->stop();
+            }
         });
         break;
     }
-    case GST_MESSAGE_EOS:
-        pThis->_worker->dispatch([pThis]() {
-            qCDebug(GstVideoReceiverLog) << "Received EOS";
-            pThis->_handleEOS();
+    case GST_MESSAGE_EOS: {
+        const quint64 generation = pThis->_pipelineGeneration.load();
+        pThis->_worker->dispatch([pThis, generation]() {
+            if (pThis->_pipeline && pThis->_pipelineGeneration == generation) {
+                qCDebug(GstVideoReceiverLog) << "Received EOS";
+                pThis->_handleEOS();
+            }
         });
         break;
+    }
     case GST_MESSAGE_ELEMENT: {
         const GstStructure *structure = gst_message_get_structure(msg);
         if (!gst_structure_has_name(structure, "GstBinForwarded")) {
@@ -1226,9 +1257,12 @@ gboolean GstVideoReceiver::_onBusMessage(GstBus * /* bus */, GstMessage *msg, gp
         }
 
         if (GST_MESSAGE_TYPE(forward_msg) == GST_MESSAGE_EOS) {
-            pThis->_worker->dispatch([pThis]() {
-                qCDebug(GstVideoReceiverLog) << "Received branch EOS";
-                pThis->_handleEOS();
+            const quint64 generation = pThis->_pipelineGeneration.load();
+            pThis->_worker->dispatch([pThis, generation]() {
+                if (pThis->_pipeline && pThis->_pipelineGeneration == generation) {
+                    qCDebug(GstVideoReceiverLog) << "Received branch EOS";
+                    pThis->_handleEOS();
+                }
             });
         }
 
@@ -1440,7 +1474,7 @@ void GstVideoWorker::shutdown()
 {
     if (needDispatch()) {
         dispatch([this]() { _shutdown = true; });
-        (void) QThread::wait(2000);
+        (void) QThread::wait();
     } else {
         QThread::quit();
     }

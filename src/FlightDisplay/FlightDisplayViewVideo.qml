@@ -26,11 +26,11 @@ Item {
 
     property bool useSmallFont: true
 
-    property double _ar:                QGroundControl.videoManager.gstreamerEnabled
+    property double _ar:                QGroundControl.videoManager.gstreamerEnabled && QGroundControl.videoManager.videoSize.height > 0
                                             ? QGroundControl.videoManager.videoSize.width / QGroundControl.videoManager.videoSize.height
                                             : QGroundControl.videoManager.aspectRatio
     property bool   _showGrid:          QGroundControl.settingsManager.videoSettings.gridLines.rawValue
-    property var    _dynamicCameras:    globals.activeVehicle ? globals.activeVehicle.cameraManager : null
+    property var    _dynamicCameras:    !QGroundControl.videoManager.vehicleVideoEnabled && globals.activeVehicle ? globals.activeVehicle.cameraManager : null
     property bool   _connected:         globals.activeVehicle ? !globals.activeVehicle.communicationLost : false
     property int    _curCameraIndex:    _dynamicCameras ? _dynamicCameras.currentCamera : 0
     property bool   _isCamera:          _dynamicCameras ? _dynamicCameras.cameras.count > 0 : false
@@ -61,6 +61,7 @@ Item {
 
             Rectangle {
                 anchors.centerIn:   parent
+                visible:            noVideoLabel.visible
                 width:              noVideoLabel.contentWidth + ScreenTools.defaultFontPixelHeight
                 height:             noVideoLabel.contentHeight + ScreenTools.defaultFontPixelHeight
                 radius:             ScreenTools.defaultFontPixelWidth / 2
@@ -70,6 +71,7 @@ Item {
 
             QGCLabel {
                 id:                 noVideoLabel
+                visible:            !QGroundControl.videoManager.vehicleVideoEnabled
                 text:               QGroundControl.settingsManager.videoSettings.streamEnabled.rawValue ? qsTr("WAITING FOR VIDEO") : qsTr("VIDEO DISABLED")
                 font.bold:          true
                 color:              "white"
@@ -179,7 +181,7 @@ Item {
             width:              height * QGroundControl.videoManager.thermalAspectRatio
             height:             _camera ? (_camera.thermalMode === MavlinkCameraControl.THERMAL_FULL ? parent.height : (_camera.thermalMode === MavlinkCameraControl.THERMAL_PIP ? ScreenTools.defaultFontPixelHeight * 12 : parent.height * _thermalHeightFactor)) : 0
             anchors.centerIn:   parent
-            visible:            QGroundControl.videoManager.hasThermal && _camera.thermalMode !== MavlinkCameraControl.THERMAL_OFF
+            visible:            QGroundControl.videoManager.hasThermal && _camera && _camera.thermalMode !== MavlinkCameraControl.THERMAL_OFF
             function pipOrNot() {
                 if(_camera) {
                     if(_camera.thermalMode === MavlinkCameraControl.THERMAL_PIP) {

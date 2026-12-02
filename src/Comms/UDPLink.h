@@ -10,11 +10,15 @@
 #pragma once
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDeadlineTimer>
+#include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QMutex>
 #include <QtCore/QString>
 #include <QtNetwork/QHostAddress>
+
+#include <atomic>
 
 #ifdef QGC_ZEROCONF_ENABLED
 #ifdef Q_OS_WIN
@@ -119,6 +123,7 @@ public:
     virtual ~UDPWorker();
 
     bool isConnected() const;
+    bool writeToPeer(const QByteArray &data, const UDPClient &peer);
 
 public slots:
     void setupSocket();
@@ -130,7 +135,7 @@ signals:
     void connected();
     void disconnected();
     void errorOccurred(const QString &errorString);
-    void dataReceived(const QByteArray &data);
+    void dataReceived(const QByteArray &data, const QHostAddress &senderAddress, quint16 senderPort);
     void dataSent(const QByteArray &data);
 
 private slots:
@@ -145,7 +150,7 @@ private:
     QUdpSocket *_socket = nullptr;
     QMutex _sessionTargetsMutex;
     QList<std::shared_ptr<UDPClient>> _sessionTargets;
-    bool _isConnected = false;
+    std::atomic_bool _isConnected = false;
     bool _errorEmitted = false;
     QSet<QHostAddress> _localAddresses;
 
@@ -173,6 +178,9 @@ public:
     bool isConnected() const override;
     void disconnect() override;
     bool isSecureConnection() const override;
+    bool canRouteJoystickToVehicle(int vehicleId) const override;
+    bool writeJoystickBytes(const char *bytes, int length, int vehicleId) override;
+    void noteAutopilotHeartbeat(int vehicleId, const QHostAddress &address, quint16 port);
 
 protected:
     bool _connect() override;
@@ -182,10 +190,17 @@ private slots:
     void _onConnected();
     void _onDisconnected();
     void _onErrorOccurred(const QString &errorString);
-    void _onDataReceived(const QByteArray &data);
+    void _onDataReceived(const QByteArray &data, const QHostAddress &senderAddress, quint16 senderPort);
     void _onDataSent(const QByteArray &data);
 
 private:
+    struct JoystickPeer {
+        UDPClient endpoint;
+        QDeadlineTimer freshness;
+    };
+
+    const UDPClient *_joystickPeer(int vehicleId) const;
+    QHash<int, QList<JoystickPeer>> _joystickPeers;
     const UDPConfiguration *_udpConfig = nullptr;
     UDPWorker *_worker = nullptr;
     QThread *_workerThread = nullptr;

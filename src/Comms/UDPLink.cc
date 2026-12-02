@@ -26,6 +26,7 @@ QGC_LOGGING_CATEGORY(UDPLinkLog, "qgc.comms.udplink")
 namespace {
     constexpr int BUFFER_TRIGGER_SIZE = 10 * 1024;
     constexpr int RECEIVE_TIME_LIMIT_MS = 50;
+    constexpr int JOYSTICK_PEER_TIMEOUT_MS = 3500;
 
     bool containsTarget(const QList<std::shared_ptr<UDPClient>> &list, const QHostAddress &address, quint16 port)
     {
@@ -404,6 +405,15 @@ void UDPWorker::writeData(const QByteArray &data)
     emit dataSent(data);
 }
 
+bool UDPWorker::writeToPeer(const QByteArray &data, const UDPClient &peer)
+{
+    if (!isConnected() || _socket->writeDatagram(data, peer.address, peer.port) != data.size()) {
+        return false;
+    }
+    emit dataSent(data);
+    return true;
+}
+
 void UDPWorker::_onSocketConnected()
 {
     qCDebug(UDPLinkLog) << "UDP connected to" << _udpConfig->localPort();
@@ -437,21 +447,22 @@ void UDPWorker::_onSocketReadyRead()
     buffer.reserve(BUFFER_TRIGGER_SIZE);
     QElapsedTimer timer;
     timer.start();
-    bool received = false;
+    UDPClient source({}, 0);
     while (_socket->hasPendingDatagrams()) {
         const QNetworkDatagram datagramIn = _socket->receiveDatagram();
         if (datagramIn.isNull() || datagramIn.data().isEmpty()) {
             continue;
         }
 
-        (void) buffer.append(datagramIn.data());
-
-        if ((buffer.size() > BUFFER_TRIGGER_SIZE) || (timer.elapsed() > RECEIVE_TIME_LIMIT_MS)) {
-            received = true;
-            emit dataReceived(buffer);
+        const UDPClient nextSource(datagramIn.senderAddress(), datagramIn.senderPort());
+        if (!buffer.isEmpty() && (!(source == nextSource) || buffer.size() > BUFFER_TRIGGER_SIZE
+                                 || timer.elapsed() > RECEIVE_TIME_LIMIT_MS)) {
+            emit dataReceived(buffer, source.address, source.port);
             buffer.clear();
-            (void) timer.restart();
+            timer.restart();
         }
+        source = nextSource;
+        (void) buffer.append(datagramIn.data());
 
         const bool ipLocal = datagramIn.senderAddress().isLoopback() || _localAddresses.contains(datagramIn.senderAddress());
         const QHostAddress senderAddress = ipLocal ? QHostAddress(QHostAddress::SpecialAddress::LocalHost) : datagramIn.senderAddress();
@@ -464,12 +475,9 @@ void UDPWorker::_onSocketReadyRead()
         locker.unlock();
     }
 
-    if (!received && buffer.isEmpty()) {
-        qCWarning(UDPLinkLog) << "No Data Available to Read!";
-        return;
+    if (!buffer.isEmpty()) {
+        emit dataReceived(buffer, source.address, source.port);
     }
-
-    emit dataReceived(buffer);
 }
 
 void UDPWorker::_onSocketBytesWritten(qint64 bytes)
@@ -616,6 +624,7 @@ void UDPLink::_onConnected()
 
 void UDPLink::_onDisconnected()
 {
+    _joystickPeers.clear();
     emit disconnected();
 }
 
@@ -625,9 +634,9 @@ void UDPLink::_onErrorOccurred(const QString &errorString)
     emit communicationError(tr("UDP Link Error"), tr("Link %1: %2").arg(_udpConfig->name(), errorString));
 }
 
-void UDPLink::_onDataReceived(const QByteArray &data)
+void UDPLink::_onDataReceived(const QByteArray &data, const QHostAddress &senderAddress, quint16 senderPort)
 {
-    emit bytesReceived(this, data);
+    emit bytesReceived(this, data, senderAddress, senderPort);
 }
 
 void UDPLink::_onDataSent(const QByteArray &data)
@@ -643,4 +652,58 @@ void UDPLink::_writeBytes(const QByteArray& bytes)
 bool UDPLink::isSecureConnection() const
 {
     return QGCDeviceInfo::isNetworkEthernet();
+}
+
+void UDPLink::noteAutopilotHeartbeat(int vehicleId, const QHostAddress &address, quint16 port)
+{
+    auto &peers = _joystickPeers[vehicleId];
+    peers.removeIf([](const JoystickPeer &peer) { return peer.freshness.hasExpired(); });
+    const UDPClient endpoint(address, port);
+    for (JoystickPeer &peer : peers) {
+        if (peer.endpoint == endpoint) {
+            peer.freshness.setRemainingTime(JOYSTICK_PEER_TIMEOUT_MS);
+            return;
+        }
+    }
+    peers.append({endpoint, QDeadlineTimer(JOYSTICK_PEER_TIMEOUT_MS)});
+    emit joystickRouteChanged(vehicleId);
+}
+
+const UDPClient *UDPLink::_joystickPeer(int vehicleId) const
+{
+    const auto peers = _joystickPeers.constFind(vehicleId);
+    if (peers == _joystickPeers.cend()) {
+        return nullptr;
+    }
+    const UDPClient *endpoint = nullptr;
+    for (const JoystickPeer &peer : *peers) {
+        if (!peer.freshness.hasExpired()) {
+            if (endpoint) {
+                return nullptr; // The same SYSID is currently advertised by multiple peers.
+            }
+            endpoint = &peer.endpoint;
+        }
+    }
+    return endpoint;
+}
+
+bool UDPLink::canRouteJoystickToVehicle(int vehicleId) const
+{
+    return LinkInterface::canRouteJoystickToVehicle(vehicleId) && _joystickPeer(vehicleId);
+}
+
+bool UDPLink::writeJoystickBytes(const char *bytes, int length, int vehicleId)
+{
+    Q_ASSERT(thread() == QThread::currentThread());
+    const UDPClient *const endpoint = _joystickPeer(vehicleId);
+    if (!LinkInterface::canRouteJoystickToVehicle(vehicleId) || !endpoint) {
+        return false;
+    }
+    const QByteArray data(bytes, length);
+    bool sent = false;
+    // Complete datagram submission before allowing the UI to transfer authority.
+    const bool invoked = QMetaObject::invokeMethod(_worker, [&] {
+        sent = _worker->writeToPeer(data, *endpoint);
+    }, Qt::BlockingQueuedConnection);
+    return invoked && sent;
 }

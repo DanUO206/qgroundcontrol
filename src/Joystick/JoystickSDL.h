@@ -24,10 +24,9 @@ Q_DECLARE_LOGGING_CATEGORY(JoystickSDLLog)
 class JoystickSDL : public Joystick
 {
 public:
-    JoystickSDL(const QString &name, int axisCount, int buttonCount, int hatCount, int index, bool isGameController, QObject *parent = nullptr);
+    JoystickSDL(const QString &name, int axisCount, int buttonCount, int hatCount, int index, int instanceId, bool isGameController, QObject *parent = nullptr);
     ~JoystickSDL();
 
-    int index() const { return _index; }
     void setIndex(int index) { _index = index; }
 
     // bool requiresCalibration() final { return !_isGameController; }
@@ -47,7 +46,8 @@ private:
     static void _loadGameControllerMappings();
 
     bool _isGameController = false;
-    int _index = -1;
+    std::atomic<int> _index = -1;
+    const int _instanceId;
 
     SDL_Joystick *_sdlJoystick = nullptr;
     SDL_GameController *_sdlController = nullptr;

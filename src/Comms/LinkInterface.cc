@@ -111,6 +111,20 @@ void LinkInterface::writeBytesThreadSafe(const char *bytes, int length)
     (void) QMetaObject::invokeMethod(this, "_writeBytes", Qt::AutoConnection, data);
 }
 
+bool LinkInterface::canRouteJoystickToVehicle(int vehicleId) const
+{
+    return vehicleId > 0 && isConnected() && !isLogReplay() && !linkConfiguration()->isHighLatency();
+}
+
+bool LinkInterface::writeJoystickBytes(const char *bytes, int length, int vehicleId)
+{
+    if (!canRouteJoystickToVehicle(vehicleId)) {
+        return false;
+    }
+    writeBytesThreadSafe(bytes, length);
+    return true;
+}
+
 void LinkInterface::removeVehicleReference()
 {
     if (_vehicleReferenceCount != 0) {

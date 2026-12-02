@@ -11,7 +11,13 @@
 
 #include "MAVLinkLib.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QMutex>
+#include <QtCore/QPointer>
+
+#include <atomic>
+#include <optional>
 #include <QtCore/QObject>
 #include <QtCore/QThread>
 #include <QtQmlIntegration/QtQmlIntegration>
@@ -133,8 +139,14 @@ public:
     void stop();
 
     /// Start the polling thread which will in turn emit joystick signals
-    void startPolling(Vehicle *vehicle);
+    void startPolling();
     void stopPolling();
+    void setInputVehicle(Vehicle *vehicle);
+    void setControlledVehicle(Vehicle *vehicle);
+    void invalidateInput();
+    bool hasValidCalibration() const;
+    bool calibrating() const { return _calibrationMode; }
+    void releaseContinuousActions(bool sendStop);
 
     void setCalibration(int axis, const Calibration_t &calibration);
     Calibration_t getCalibration(int axis) const;
@@ -197,6 +209,8 @@ signals:
     void enabledChanged(bool enabled);
     void circleCorrectionChanged(bool circleCorrection);
     void axisValues(float roll, float pitch, float yaw, float throttle);
+    void pollingFailed();
+    void calibrationModeChanged();
     void axisFrequencyHzChanged();
     void buttonFrequencyHzChanged();
     void startContinuousZoom(int direction);
@@ -233,9 +247,7 @@ protected:
     int _hatCount = 0;
 
 private slots:
-    void _activeVehicleChanged(Vehicle *activeVehicle);
-    void _vehicleCountChanged(int count);
-    void _flightModesChanged() { _buildActionList(_activeVehicle); }
+    void _flightModesChanged();
 
 private:
     virtual bool _open() = 0;
@@ -258,8 +270,16 @@ private:
     int  _findAssignableButtonAction(const QString &action);
     bool _validAxis(int axis) const;
     bool _validButton(int button) const;
-    void _handleAxis();
-    void _handleButtons();
+    struct InputSample {
+        QList<int> axes;
+        QList<bool> buttons;
+        QElapsedTimer sampledAt;
+        quint64 generation = 0;
+    };
+    void _consumeInput();
+    void _handleAxis(const QList<int> &axes, bool buttonsReleased, quint64 generation);
+    void _handleButtons(const QList<bool> &buttons);
+    bool _validFunctionAxis(AxisFunction_t function) const;
     void _buildActionList(Vehicle *activeVehicle);
 
     void _updateTXModeSettingsKey(Vehicle *activeVehicle);
@@ -284,7 +304,7 @@ private:
     bool _circleCorrection = true;
     bool _deadband = false;
     bool _negativeThrust = false;
-    bool _pollingStartedForCalibration = false;
+    bool _zoomMoving = false;
     float _axisFrequencyHz = _defaultAxisFrequencyHz;
     float _buttonFrequencyHz = _defaultButtonFrequencyHz;
     float _exponential = 0;
@@ -292,12 +312,17 @@ private:
     QElapsedTimer _axisTime;
     QList<AssignedButtonAction*> _buttonActionArray;
     QStringList _availableActionTitles;
-    std::atomic<bool> _exitThread = false;    ///< true: signal thread to exit
+    std::atomic<bool> _exitThread = true;
+    std::atomic<quint64> _inputGeneration = 0;
+    QMutex _sampleMutex;
+    std::optional<InputSample> _pendingInput;
     ThrottleMode_t _throttleMode = ThrottleModeDownZero;
-    Vehicle *_activeVehicle = nullptr;
+    QPointer<Vehicle> _inputVehicle;
+    QPointer<Vehicle> _activeVehicle;
+    float _throttleAccumulator = 0.f;
     const char *_txModeSettingsKey = nullptr;
 
-    static int _transmitterMode;
+    int _transmitterMode = 2;
 
     static constexpr float _defaultAxisFrequencyHz = 25.0f;
     static constexpr float _defaultButtonFrequencyHz = 5.0f;

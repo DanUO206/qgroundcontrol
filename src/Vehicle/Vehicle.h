@@ -105,6 +105,7 @@ class Vehicle : public VehicleFactGroup
     friend class SendMavCommandWithSignallingTest;  // Unit test
     friend class SendMavCommandWithHandlerTest;     // Unit test
     friend class RequestMessageTest;                // Unit test
+    friend class Joystick;
     friend class GimbalController;                  // Allow GimbalController to call _addFactGroup
 
 public:
@@ -442,7 +443,8 @@ public:
 
     bool joystickEnabled            () const;
     void setJoystickEnabled         (bool enabled);
-    void sendJoystickDataThreadSafe (float roll, float pitch, float yaw, float thrust, quint16 buttons);
+    bool sendJoystickData (float roll, float pitch, float yaw, float thrust, quint16 buttons);
+    bool releaseJoystickOverride();
 
     // Property accesors
     int id() const{ return _id; }
@@ -952,7 +954,7 @@ private slots:
 private:
     void _loadJoystickSettings          ();
     void _activeVehicleChanged          (Vehicle* newActiveVehicle);
-    void _captureJoystick               ();
+    bool _sendJoystickControlMessage(int16_t pitch, int16_t roll, int16_t thrust, int16_t yaw, quint16 buttons);
     void _handlePing                    (LinkInterface* link, mavlink_message_t& message);
     void _handleHomePosition            (mavlink_message_t& message);
     void _handleHeartbeat               (mavlink_message_t& message);
@@ -1016,6 +1018,7 @@ private:
     QFile               _csvLogFile;
 
     bool            _joystickEnabled = false;
+    bool            _dispatchingJoystickAction = false;
     bool _isActiveVehicle = false;
 
     QGeoCoordinate  _coordinate;

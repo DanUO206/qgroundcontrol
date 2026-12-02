@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <QtCore/QObject>
 #include <QtCore/QSize>
 #include <QtCore/QTimer>
@@ -41,6 +43,7 @@ public:
     void setName(const QString &name) { if (name != _name) { _name = name; emit nameChanged(_name); } }
     void setUri(const QString &uri) { if (uri != _uri) { _uri = uri; emit uriChanged(_uri); } }
     void setStarted(bool started) { if (started != _started) { _started = started; emit startedChanged(_started); } }
+    void setH264Only(bool h264Only) { _h264Only = h264Only; }
     void setLowLatency(bool lowLatency) { if (lowLatency != _lowLatency) { _lowLatency = lowLatency; emit lowLatencyChanged(_lowLatency); } }
     void setVideoStreamInfo(QGCVideoStreamInfo *videoStreamInfo) { if (videoStreamInfo != _videoStreamInfo) { _videoStreamInfo = videoStreamInfo; emit videoStreamInfoChanged(); } }
 
@@ -107,10 +110,11 @@ protected:
     QString _name;
     QString _uri;
     bool _started = false;
-    bool _decoding = false;
+    std::atomic_bool _decoding = false;
     bool _recording = false;
     bool _streaming = false;
     bool _lowLatency = false;
+    bool _h264Only = false;
     bool _resetVideoSink = false;
     bool _endOfStream = false;
     bool _removingDecoder = false;
@@ -120,10 +124,9 @@ protected:
     //      0 - default buffer length
     //      N - buffer length, ms
     int _buffer = 0;
-    qint64 _lastSourceFrameTime = 0;
-    qint64 _lastVideoFrameTime = 0;
+    std::atomic<qint64> _lastSourceFrameTime = 0;
+    std::atomic<qint64> _lastVideoFrameTime = 0;
     QTimer _watchdogTimer;
-    uint32_t _signalDepth = 0;
     uint32_t _timeout = 0;
     QString _recordingOutput;
 

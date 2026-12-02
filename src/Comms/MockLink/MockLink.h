@@ -268,6 +268,7 @@ private:
     static constexpr int _numberOfVehicles = 5;     ///< Number of ADS-B vehicles
     double _adsbAngles[_numberOfVehicles]{};        ///< Array for angles of each vehicle
 
+    friend class JoystickControlTest;
     static int _nextVehicleSystemId;
 
     // Vehicle position is set close to default Gazebo vehicle location. This allows for multi-vehicle

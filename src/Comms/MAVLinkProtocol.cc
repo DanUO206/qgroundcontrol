@@ -17,6 +17,7 @@
 #include "MavlinkSettings.h"
 #include "AppSettings.h"
 #include "QmlObjectListModel.h"
+#include "UDPLink.h"
 
 #include <QtCore/qapplicationstatic.h>
 #include <QtCore/QDir>
@@ -102,7 +103,8 @@ void MAVLinkProtocol::logSentBytes(const LinkInterface *link, const QByteArray &
     }
 }
 
-void MAVLinkProtocol::receiveBytes(LinkInterface *link, const QByteArray &data)
+void MAVLinkProtocol::receiveBytes(LinkInterface *link, const QByteArray &data,
+                                  const QHostAddress &senderAddress, quint16 senderPort)
 {
     const SharedLinkInterfacePtr linkPtr = LinkManager::instance()->sharedLinkInterfacePointerForLink(link);
     if (!linkPtr) {
@@ -110,8 +112,16 @@ void MAVLinkProtocol::receiveBytes(LinkInterface *link, const QByteArray &data)
         return;
     }
 
+    const uint8_t mavlinkChannel = link->mavlinkChannel();
+    UDPLink *const udpLink = senderPort ? qobject_cast<UDPLink *>(link) : nullptr;
+    bool packetStartedAtSender = false;
     for (const uint8_t &byte: data) {
-        const uint8_t mavlinkChannel = link->mavlinkChannel();
+        if (udpLink) {
+            const auto parseState = mavlink_get_channel_status(mavlinkChannel)->parse_state;
+            if (parseState == MAVLINK_PARSE_STATE_IDLE || parseState == MAVLINK_PARSE_STATE_UNINIT) {
+                packetStartedAtSender = true;
+            }
+        }
         mavlink_message_t message{};
         mavlink_status_t status{};
 
@@ -119,6 +129,12 @@ void MAVLinkProtocol::receiveBytes(LinkInterface *link, const QByteArray &data)
             continue;
         }
 
+        // A complete, validated autopilot heartbeat identifies a UDP joystick route.
+        if (udpLink && packetStartedAtSender && message.msgid == MAVLINK_MSG_ID_HEARTBEAT
+            && message.compid == MAV_COMP_ID_AUTOPILOT1 && message.sysid != 0
+            && mavlink_msg_heartbeat_get_autopilot(&message) != MAV_AUTOPILOT_INVALID) {
+            udpLink->noteAutopilotHeartbeat(message.sysid, senderAddress, senderPort);
+        }
         _updateVersion(link, mavlinkChannel);
         _updateCounters(mavlinkChannel, message);
         if (!linkPtr->linkConfiguration()->isForwarding()) {

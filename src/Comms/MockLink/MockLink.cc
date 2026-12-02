@@ -102,11 +102,6 @@ MockLink::~MockLink()
         QFile::remove(_logDownloadFilename);
     }
 
-    if (_workerThread) {
-        _workerThread->quit();
-        _workerThread->wait();
-    }
-
     // qCDebug(MockLinkLog) << Q_FUNC_INFO << this;
 }
 
@@ -127,6 +122,13 @@ bool MockLink::_connect()
 void MockLink::disconnect()
 {
     _missionItemHandler->shutdown();
+
+    // LinkManager frees the MAVLink channels in response to disconnected.
+    // Drain worker callbacks before freeing channels they still use to encode packets.
+    if (_workerThread) {
+        _workerThread->quit();
+        _workerThread->wait();
+    }
 
     if (_connected) {
         _connected = false;
@@ -521,6 +523,10 @@ void MockLink::_writeBytes(const QByteArray &bytes)
 
 void MockLink::_writeBytesQueued(const QByteArray &bytes)
 {
+    if (!_connected) {
+        return;
+    }
+
     if (_inNSH) {
         _handleIncomingNSHBytes(bytes.constData(), bytes.length());
         return;

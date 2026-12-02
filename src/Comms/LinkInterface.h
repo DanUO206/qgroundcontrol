@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QtCore/QLoggingCategory>
+#include <QtNetwork/QHostAddress>
 
 #include "LinkConfiguration.h"
 
@@ -40,14 +41,20 @@ public:
     bool decodedFirstMavlinkPacket() const { return _decodedFirstMavlinkPacket; }
     void setDecodedFirstMavlinkPacket(bool decodedFirstMavlinkPacket) { _decodedFirstMavlinkPacket = decodedFirstMavlinkPacket; }
     void writeBytesThreadSafe(const char *bytes, int length);
+    // Joystick dispatch runs on the application thread. A multiplexed link can
+    // require an identified peer before accepting vehicle-specific input.
+    virtual bool canRouteJoystickToVehicle(int vehicleId) const;
+    virtual bool writeJoystickBytes(const char *bytes, int length, int vehicleId);
     void addVehicleReference() { ++_vehicleReferenceCount; }
     void removeVehicleReference();
     bool initMavlinkSigning();
     void setSigningSignatureFailure(bool failure);
 
 signals:
-    void bytesReceived(LinkInterface *link, const QByteArray &data);
+    void bytesReceived(LinkInterface *link, const QByteArray &data,
+                       const QHostAddress &senderAddress = {}, quint16 senderPort = 0);
     void bytesSent(LinkInterface *link, const QByteArray &data);
+    void joystickRouteChanged(int vehicleId);
     void connected();
     void disconnected();
     void communicationError(const QString &title, const QString &error);

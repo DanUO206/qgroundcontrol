@@ -26,6 +26,9 @@ DECLARE_SETTINGGROUP(Video, "Video")
 
     // Setup enum values for videoSource settings into meta data
     QVariantList videoSourceList;
+#ifdef QGC_GST_STREAMING
+    videoSourceList.append(videoSourceBySysid);
+#endif
 #if defined(QGC_GST_STREAMING) || defined(QGC_QT_STREAMING)
     videoSourceList.append(videoSourceRTSP);
     videoSourceList.append(videoSourceUDPH264);
@@ -69,11 +72,15 @@ DECLARE_SETTINGGROUP(Video, "Video")
 
 void VideoSettings::_setDefaults()
 {
+#ifdef QGC_GST_STREAMING
+    _nameToMetaDataMap[videoSourceName]->setRawDefaultValue(videoSourceBySysid);
+#else
     if (_noVideo) {
         _nameToMetaDataMap[videoSourceName]->setRawDefaultValue(videoSourceNoVideo);
     } else {
         _nameToMetaDataMap[videoSourceName]->setRawDefaultValue(videoDisabled);
     }
+#endif
 }
 
 DECLARE_SETTINGSFACT(VideoSettings, aspectRatio)
@@ -196,6 +203,9 @@ bool VideoSettings::streamConfigured(void)
     if(vSource == videoSourceNoVideo || vSource == videoDisabled) {
         return false;
     }
+    if (vSource == videoSourceBySysid) {
+        return true;
+    }
     //-- If UDP, check for URL
     if(vSource == videoSourceUDPH264 || vSource == videoSourceUDPH265) {
         qCDebug(VideoManagerLog) << "Testing configuration for UDP Stream:" << udpUrl()->rawValue().toString();
@@ -203,7 +213,7 @@ bool VideoSettings::streamConfigured(void)
     }
     //-- If RTSP, check for URL
     if(vSource == videoSourceRTSP) {
-        qCDebug(VideoManagerLog) << "Testing configuration for RTSP Stream:" << rtspUrl()->rawValue().toString();
+        qCDebug(VideoManagerLog) << "Testing configuration for RTSP stream";
         return !rtspUrl()->rawValue().toString().isEmpty();
     }
     //-- If TCP, check for URL

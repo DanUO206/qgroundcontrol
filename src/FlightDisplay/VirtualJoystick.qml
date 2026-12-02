@@ -23,7 +23,7 @@ Item {
 
     id: virtualJoysticks
 
-    property var   _activeVehicle:            QGroundControl.multiVehicleManager.activeVehicle
+    property var   _activeVehicle:            joystickManager.inputVehicle
     property bool  _initialConnectComplete:   _activeVehicle ? _activeVehicle.initialConnectComplete : false
     property real  leftYAxisValue:            autoCenterThrottle ? height / 2 : height
     property var   calibration:               false
@@ -32,7 +32,7 @@ Item {
         
     Timer {
         interval:   40  // 25Hz, same as real joystick rate
-        running:    QGroundControl.settingsManager.appSettings.virtualJoystick.value
+        running:    visible && QGroundControl.settingsManager.appSettings.virtualJoystick.value
         repeat:     true
         onTriggered: {
             if (_activeVehicle && _initialConnectComplete) {

@@ -40,7 +40,7 @@ Item {
             //---------------------------------------------------------------------
             //-- Enable Joystick
             QGCLabel {
-                text:               _requiresCalibration ? qsTr("Enable not allowed (Calibrate First)") : qsTr("Enable joystick input")
+                text:               _requiresCalibration ? qsTr("Enable not allowed (Calibrate First)") : qsTr("Allow physical joystick for this vehicle")
                 Layout.alignment:   Qt.AlignVCenter
                 Layout.minimumWidth: ScreenTools.defaultFontPixelWidth * 36
             }

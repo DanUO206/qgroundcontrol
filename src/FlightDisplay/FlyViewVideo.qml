@@ -8,6 +8,8 @@
  ****************************************************************************/
 
 import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
 
 import QGroundControl
 import QGroundControl.Controls
@@ -19,6 +21,10 @@ Item {
 
     property Item pipView
     property Item pipState: videoPipState
+
+    readonly property var _videoManager: QGroundControl.videoManager
+    readonly property bool _vehicleVideo: _videoManager.vehicleVideoEnabled
+    readonly property bool _videoInPip: pipState.state === pipState.pipState
 
     property int    _track_rec_x:       0
     property int    _track_rec_y:       0
@@ -94,7 +100,8 @@ Item {
         anchors.fill:            parent
         screenX:                 flyViewVideoMouseArea.mouseX
         screenY:                 flyViewVideoMouseArea.mouseY
-        cameraTrackingEnabled:   videoStreaming._camera && videoStreaming._camera.trackingEnabled
+        activeVehicle:           _vehicleVideo ? null : QGroundControl.multiVehicleManager.activeVehicle
+        cameraTrackingEnabled:   !!videoStreaming._camera && videoStreaming._camera.trackingEnabled
     }
 
     MouseArea {
@@ -249,12 +256,154 @@ Item {
     }
 
     ProximityRadarVideoView{
+        visible:        !_vehicleVideo
         anchors.fill:   parent
         vehicle:        QGroundControl.multiVehicleManager.activeVehicle
     }
 
     ObstacleDistanceOverlayVideo {
         id: obstacleDistance
+        visible: !_vehicleVideo
         showText: pipState.state === pipState.fullState
+    }
+
+    ColumnLayout {
+        anchors.top: parent.top
+        anchors.topMargin: ScreenTools.defaultFontPixelHeight / 2
+        anchors.horizontalCenter: parent.horizontalCenter
+        visible: _vehicleVideo
+        z: 1
+
+        RowLayout {
+            visible: !_videoInPip
+            Layout.alignment: Qt.AlignHCenter
+
+            QGCComboBox {
+                objectName: "vehicleVideoSelector"
+                model: _videoManager.vehicleVideoChoices
+                textRole: "text"
+                valueRole: "sysid"
+                currentIndex: model.findIndex(option => option.sysid === _videoManager.selectedVideoSysid)
+                onActivated: function(index) {
+                    _videoManager.selectVehicleVideo(valueAt(index))
+                }
+            }
+
+            QGCButton {
+                objectName: "vehicleVideoConfigure"
+                text: qsTr("Configure video")
+                visible: pipState.state === pipState.fullState
+                onClicked: videoConfigDialog.createObject(mainWindow, {
+                    initialSysid: _videoManager.selectedVideoSysid
+                }).open()
+            }
+        }
+
+        Rectangle {
+            Layout.alignment: Qt.AlignHCenter
+            color: Qt.rgba(0, 0, 0, 0.75)
+            radius: ScreenTools.defaultFontPixelWidth / 2
+            implicitWidth: videoStatus.implicitWidth + ScreenTools.defaultFontPixelWidth * 2
+            implicitHeight: videoStatus.implicitHeight + ScreenTools.defaultFontPixelHeight / 2
+
+            QGCLabel {
+                id: videoStatus
+                objectName: "vehicleVideoStatus"
+                anchors.centerIn: parent
+                color: "white"
+                font.pointSize: ScreenTools.smallFontPointSize
+                text: _videoManager.vehicleVideoStatus
+            }
+        }
+    }
+
+    Component {
+        id: videoConfigDialog
+
+        QGCPopupDialog {
+            id: editor
+            title: qsTr("Vehicle video source")
+            buttons: Dialog.Save | Dialog.Cancel
+            required property int initialSysid
+            property bool hasMapping: false
+            property string errorText: ""
+
+            function loadMapping() {
+                const config = _videoManager.vehicleVideoConfiguration(Number(sysidField.text))
+                hasMapping = config.transport !== undefined
+                transportPicker.currentIndex = hasMapping ? config.transport : 0
+                endpointField.text = hasMapping ? config.endpoint : ""
+                nameField.text = hasMapping ? config.name : ""
+                errorText = ""
+            }
+
+            onOpened: loadMapping()
+            onAccepted: {
+                errorText = _videoManager.saveVehicleVideoConfiguration(Number(sysidField.text),
+                                    transportPicker.currentIndex, endpointField.text, nameField.text)
+                preventClose = errorText !== ""
+            }
+
+            GridLayout {
+                columns: 2
+                columnSpacing: ScreenTools.defaultFontPixelWidth * 2
+
+                QGCLabel { text: qsTr("SYSID") }
+                QGCTextField {
+                    id: sysidField
+                    objectName: "vehicleVideoConfigSysid"
+                    text: editor.initialSysid ? String(editor.initialSysid) : ""
+                    numericValuesOnly: true
+                    validator: IntValidator { bottom: 1; top: 255 }
+                    onTextEdited: editor.loadMapping()
+                }
+
+                QGCLabel { text: qsTr("Name (optional)") }
+                QGCTextField {
+                    id: nameField
+                    objectName: "vehicleVideoConfigName"
+                    Layout.fillWidth: true
+                    maximumLength: 32
+                }
+
+                QGCLabel { text: qsTr("Transport") }
+                QGCComboBox {
+                    id: transportPicker
+                    objectName: "vehicleVideoConfigTransport"
+                    Layout.fillWidth: true
+                    model: [qsTr("RTP/UDP H.264"), qsTr("RTSP H.264")]
+                }
+
+                QGCLabel { text: qsTr("Endpoint") }
+                QGCTextField {
+                    id: endpointField
+                    objectName: "vehicleVideoConfigEndpoint"
+                    Layout.preferredWidth: ScreenTools.defaultFontPixelWidth * 36
+                    echoMode: transportPicker.currentIndex === 1 ? TextInput.PasswordEchoOnEdit : TextInput.Normal
+                    placeholderText: transportPicker.currentIndex === 1 ? "rtsp://host:8554/video" : "0.0.0.0:5600"
+                }
+
+                QGCLabel {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    wrapMode: Text.Wrap
+                    text: editor.errorText
+                }
+
+                QGCButton {
+                    objectName: "vehicleVideoConfigRemove"
+                    Layout.columnSpan: 2
+                    text: qsTr("Remove source")
+                    enabled: editor.hasMapping && sysidField.acceptableInput
+                    onClicked: {
+                        editor.errorText = _videoManager.removeVehicleVideoConfiguration(Number(sysidField.text))
+                        if (editor.errorText === "") {
+                            editor.loadMapping()
+                        }
+                    }
+                }
+            }
+        }
     }
 }

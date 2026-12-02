@@ -8,6 +8,8 @@
  ****************************************************************************/
 
 #include "Vehicle.h"
+
+#include <limits>
 #include "Actuators.h"
 #include "ADSBVehicleManager.h"
 #include "AudioOutput.h"
@@ -1128,9 +1130,9 @@ void Vehicle::_updateArmed(bool armed)
             _trajectoryPoints->stop();
             _flightTimerStop();
             // Also handle Video Streaming
-            if(SettingsManager::instance()->videoSettings()->disableWhenDisarmed()->rawValue().toBool()) {
+            if (!VideoManager::instance()->vehicleVideoEnabled()
+                && SettingsManager::instance()->videoSettings()->disableWhenDisarmed()->rawValue().toBool()) {
                 SettingsManager::instance()->videoSettings()->streamEnabled()->setRawValue(false);
-                VideoManager::instance()->stopVideo();
             }
         }
     }
@@ -1495,7 +1497,15 @@ bool Vehicle::sendMessageOnLinkThreadSafe(LinkInterface* link, mavlink_message_t
     uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
     int len = mavlink_msg_to_send_buffer(buffer, &message);
 
-    link->writeBytesThreadSafe((const char*)buffer, len);
+    const bool joystickTraffic = message.msgid == MAVLINK_MSG_ID_MANUAL_CONTROL
+        || (QThread::currentThread() == thread() && _dispatchingJoystickAction);
+    if (joystickTraffic) {
+        if (!link->writeJoystickBytes(reinterpret_cast<const char *>(buffer), len, id())) {
+            return false;
+        }
+    } else {
+        link->writeBytesThreadSafe(reinterpret_cast<const char *>(buffer), len);
+    }
     _messagesSent++;
     emit messagesSentChanged();
 
@@ -1561,50 +1571,16 @@ bool Vehicle::joystickEnabled() const
 
 void Vehicle::setJoystickEnabled(bool enabled)
 {
-    if (enabled){
-        qCDebug(JoystickLog) << "Vehicle " << this->id() << " Joystick Enabled";
+    if (_joystickEnabled != enabled) {
+        _joystickEnabled = enabled;
+        emit joystickEnabledChanged(_joystickEnabled);
     }
-    else {
-        qCDebug(JoystickLog) << "Vehicle " << this->id() << " Joystick Disabled";
-    }
-
-    // _joystickEnabled is the runtime state - it determines whether a vehicle is using joystick data when it is active
-    _joystickEnabled = enabled;
-
-    // if we are the active vehicle, call start polling on the active joystick
-    // This routes the joystick signals to this vehicle
-    if (enabled && MultiVehicleManager::instance()->activeVehicle() == this){
-        _captureJoystick();
-    }
-
-    emit joystickEnabledChanged(_joystickEnabled);
 }
 
 void Vehicle::_activeVehicleChanged(Vehicle *newActiveVehicle)
 {
-    // the new active vehicle should always capture the joystick
-    // even if the new active vehicle has joystick disabled
-    // capturing the joystick will stop the joystick data going to the inactive vehicle
-    if (newActiveVehicle == this){
-        qCDebug(JoystickLog) << "Vehicle " << this->id() << " is the new active vehicle";
-        _captureJoystick();
-        _isActiveVehicle = true;
-    } else {
-        _isActiveVehicle = false;
-    }
+    _isActiveVehicle = newActiveVehicle == this;
 }
-
-// tells the active joystick where to send data
-void Vehicle::_captureJoystick()
-{
-    Joystick* joystick = JoystickManager::instance()->activeJoystick();
-
-    if(joystick){
-        qCDebug(JoystickLog) << "Vehicle " << this->id() << " Capture Joystick" << joystick->name();
-        joystick->startPolling(this);
-    }
-}
-
 
 QGeoCoordinate Vehicle::homePosition()
 {
@@ -1912,14 +1888,9 @@ void Vehicle::_remoteControlRSSIChanged(uint8_t rssi)
 
 void Vehicle::virtualTabletJoystickValue(double roll, double pitch, double yaw, double thrust)
 {
-    // The following if statement prevents the virtualTabletJoystick from sending values if the standard joystick is enabled
-    if (!_joystickEnabled) {
-        sendJoystickDataThreadSafe(
-                    static_cast<float>(roll),
-                    static_cast<float>(pitch),
-                    static_cast<float>(yaw),
-                    static_cast<float>(thrust),
-                    0);
+    JoystickManager *const joysticks = JoystickManager::instance();
+    if (joysticks->inputVehicle() == this) {
+        joysticks->handleVirtualInput(roll, pitch, yaw, thrust);
     }
 }
 
@@ -2686,7 +2657,7 @@ void Vehicle::_sendMavCommandWorker(
     entry.rgParam5          = param5;
     entry.rgParam6          = param6;
     entry.rgParam7          = param7;
-    entry.maxTries          = _sendMavCommandShouldRetry(command) ? _mavCommandMaxRetryCount : 1;
+    entry.maxTries          = !_dispatchingJoystickAction && _sendMavCommandShouldRetry(command) ? _mavCommandMaxRetryCount : 1;
     entry.ackTimeoutMSecs   = sharedLink->linkConfiguration()->isHighLatency() ? _mavCommandAckTimeoutMSecsHighLatency : _mavCommandAckTimeoutMSecs;
     entry.elapsedTimer.start();
 
@@ -3878,43 +3849,33 @@ void Vehicle::clearAllParamMapRC(void)
     }
 }
 
-void Vehicle::sendJoystickDataThreadSafe(float roll, float pitch, float yaw, float thrust, quint16 buttons)
+bool Vehicle::sendJoystickData(float roll, float pitch, float yaw, float thrust, quint16 buttons)
 {
-    SharedLinkInterfacePtr sharedLink = vehicleLinkManager()->primaryLink().lock();
-    if (!sharedLink) {
-        qCDebug(VehicleLog)<< "sendJoystickDataThreadSafe: primary link gone!";
-        return;
+    constexpr float scale = 1000.0f;
+    return _sendJoystickControlMessage(static_cast<int16_t>(pitch * scale), static_cast<int16_t>(roll * scale),
+                                       static_cast<int16_t>(thrust * scale), static_cast<int16_t>(yaw * scale), buttons);
+}
+
+bool Vehicle::releaseJoystickOverride()
+{
+    // ArduPilot Copter, Plane and Rover release each mapped RC override for an invalid MANUAL_CONTROL axis.
+    constexpr int16_t invalidAxis = std::numeric_limits<int16_t>::max();
+    return _sendJoystickControlMessage(invalidAxis, invalidAxis, invalidAxis, invalidAxis, 0);
+}
+
+bool Vehicle::_sendJoystickControlMessage(int16_t pitch, int16_t roll, int16_t thrust, int16_t yaw, quint16 buttons)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const SharedLinkInterfacePtr sharedLink = vehicleLinkManager()->primaryLink().lock();
+    if (!sharedLink || sharedLink->linkConfiguration()->isHighLatency() || !sharedLink->canRouteJoystickToVehicle(id())) {
+        return false;
     }
 
-    if (sharedLink->linkConfiguration()->isHighLatency()) {
-        return;
-    }
-
-    mavlink_message_t message;
-
-    // Incoming values are in the range -1:1
-    float axesScaling =         1.0 * 1000.0;
-    float newRollCommand =      roll * axesScaling;
-    float newPitchCommand  =    pitch * axesScaling;    // Joystick data is reverse of mavlink values
-    float newYawCommand    =    yaw * axesScaling;
-    float newThrustCommand =    thrust * axesScaling;
-
-    mavlink_msg_manual_control_pack_chan(
-        static_cast<uint8_t>(MAVLinkProtocol::instance()->getSystemId()),
-        static_cast<uint8_t>(MAVLinkProtocol::getComponentId()),
-        sharedLink->mavlinkChannel(),
-        &message,
-        static_cast<uint8_t>(_id),
-        static_cast<int16_t>(newPitchCommand),
-        static_cast<int16_t>(newRollCommand),
-        static_cast<int16_t>(newThrustCommand),
-        static_cast<int16_t>(newYawCommand),
-        buttons, 0,
-        0,
-        0, 0,
-        0, 0, 0, 0, 0, 0
-    );
-    sendMessageOnLinkThreadSafe(sharedLink.get(), message);
+    mavlink_message_t message{};
+    mavlink_msg_manual_control_pack_chan(MAVLinkProtocol::instance()->getSystemId(), MAVLinkProtocol::getComponentId(),
+                                        sharedLink->mavlinkChannel(), &message, static_cast<uint8_t>(id()),
+                                        pitch, roll, thrust, yaw, buttons, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return sendMessageOnLinkThreadSafe(sharedLink.get(), message);
 }
 
 void Vehicle::triggerSimpleCamera()
