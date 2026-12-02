@@ -1,0 +1,52 @@
+# MASTER PROMPT — SCALABLE MULTI-VEHICLE QGROUNDCONTROL
+
+## 1. Role and objective
+Act as a principal C++/Qt6/QML/GStreamer/MAVLink engineer experienced in QGroundControl and ArduPilot. Implement, build, and test a scalable custom QGC that supports up to 10 connected vehicles, one selectable video window, and one joystick controlling one explicitly selected vehicle at a time. This is an implementation task, not a request for an architecture proposal. Investigate the actual repository, make changes, and produce evidence of testing.
+
+## 2. Baseline and repository rules
+- Linux (Ubuntu 24.04 assumed), QGC v5.0.8, version-compatible Qt6/CMake/GStreamer, ArduPilot SITL.
+- Native two-vehicle MAVLink discovery and command functionality have previously been verified. A previous custom dual-video build exists but must not be used as the new implementation baseline.
+- Inspect git status, branches, tags, remotes, and existing build configuration. Create a fresh feature branch named feature/scalable-multi-vehicle-gcs from verified upstream v5.0.8, not from the previous modified branch. If needed, use a separate git worktree and build directory to preserve all existing work and avoid stale build artifacts.
+- Never reset, overwrite, delete, or force-push existing branches or uncommitted changes. Do not silently upgrade QGC, Qt, or firmware. Record any required dependency workaround.
+- Read actual v5.0.8 source before designing changes. Prefer native extension points and minimal core modifications. Do not transplant v4.4 code or invent APIs.
+
+## 3. Multi-vehicle management
+Use existing MultiVehicleManager and Vehicle objects. Support 1–10 simultaneous vehicles without hardcoding individual vehicles, fixed array indexes, vehicle types, or IDs 1–10. Ten is the required tested vehicle count, not the maximum valid SYSID. Identify vehicles by actual MAVLink system ID and exclude non-vehicle endpoints from vehicle lists. Support mixed Copter, Plane/VTOL and Rover systems. Update selections and connection indicators when vehicles join, leave, or reconnect. Preserve native QGC telemetry and command functionality. No autonomous swarm coordination is requested.
+
+## 4. Single selectable video window
+Implement a dropdown integrated into the existing Fly View video area. Display entries using SYSID, optional vehicle name, and availability. Maintain one visible video surface and at most one active decoding pipeline for this feature. Reuse native QGC VideoManager/VideoReceiver/GStreamer facilities where practical. Do not instantiate ten simultaneous decoders or retain the old dual-video layout.
+
+Provide a persistent, editable mapping from SYSID to video source, transport and endpoint; support RTP/UDP H.264 and RTSP H.264 as independently testable source types. Validate configuration, including duplicate UDP bind endpoints, and do not infer endpoints from SYSID or discovery order except in the documented test fixture. Do not override a manually configured endpoint with automatic camera discovery. Unconfigured vehicles must be identifiable as such. Avoid leaking credentials into logs.
+
+Selecting another video must stop/reconfigure/start the receiver safely, respecting asynchronous lifecycle callbacks and rejecting stale callbacks during rapid switching. Do not display the previous vehicle's last frame as if it belongs to the new selection. Show the selected video identity and waiting, unavailable, stale or decoding state accurately. Retain the requested selection on a stream failure and allow recovery without restarting QGC; do not silently select another camera. Preserve native map/video view behavior where compatible. A video change must never change joystick ownership or active vehicle selection.
+
+## 5. Exclusive joystick routing
+Use existing QGC joystick calibration, mappings and polling. Provide an explicit control-vehicle dropdown (or a clearly designated native active-vehicle selector if it can meet every requirement). Display the actual control owner prominently by SYSID, including a no-control state. Selecting video must not change control authority. Any other UI pathway that changes control target must obey the same handover policy; no silent reassignment.
+
+Audit JoystickManager, Joystick, Vehicle, MultiVehicleManager, thread/queued dispatch paths, MAVLink message construction and link routing in this tag. Verify the true target field of outgoing MANUAL_CONTROL or RC_CHANNELS_OVERRIDE messages; do not confuse sender SYSID, target SYSID, component ID, list index or link identity. Preserve ArduPilot-specific joystick behavior and calibration. Gate ordinary joystick inputs and vehicle-affecting joystick button actions so that only the authorized owner can receive them. Do not broadcast manual control to all vehicles.
+
+On transfer, inhibit ordinary input to both vehicles, invalidate queued old-session events, and apply the existing firmware-appropriate release/failsafe policy where supported. Do not assume centered sticks or zero throttle are universally safe for aircraft. Do not fabricate acknowledgments for unacknowledged joystick messages. If release or target readiness cannot be verified under the implemented policy, remain inhibited and report the reason. Require safe input before granting new authority. On joystick disconnect, vehicle loss or application restart, invalidate ownership; reconnection must not silently restore it. Preserve independent autopilot failsafes. Do not arm, change modes or disable safety checks automatically merely to acquire joystick ownership.
+
+Regression: previous testing showed the UAV responded to joystick when UAV=SYSID 2 and UGV=SYSID 3. Include IDs 1, 2, 3 and swapped/nonconsecutive IDs in tests. Investigate actual routing, not assumptions about which ID should work. Do not reintroduce the previous dual-vehicle implementation or hardcode special SYSID behavior.
+
+## 6. Implementation workflow
+A. Verify clean baseline build and inspect relevant native implementation. Document actual files/interfaces and existing multi-vehicle behavior.
+B. Implement scalable video configuration, single receiver lifecycle and dropdown. Build and test independently.
+C. Implement exclusive joystick selection and routing. Build and test independently.
+D. Perform integrated regression tests and review the diff for unintended changes. Keep changes scoped to these requirements; no unrelated UI refactor, navigation injection, obstacle marking, Starlink integration or autonomy.
+
+Work autonomously through the phases. Maintain a short progress/decision log and resume from it if context is compacted. Do not stop after the first successful build or superficial patch. When a test fails, reproduce, inspect evidence, isolate the cause, fix, and rerun relevant tests. If blocked by a real dependency or hardware limitation, complete other independent work and report exact blocker and reproduction steps. Never claim tests were performed if they were not. Do not interact with real vehicles or actuators during automated tests.
+
+## 7. Testing and acceptance criteria
+Use Linux local SITL and synthetic video sources. Add reproducible scripts/configuration where appropriate, with explicit instance directories and cleanup limited to test processes. Do not terminate unrelated processes. Test in stages with 2, 5 and 10 simultaneous SITL vehicles, unique SYSIDs, and distinct synthetic H.264 streams (e.g. identifiable numbered patterns). Use nonconsecutive IDs and change connection order. For resource limitations, run the largest feasible real SITL test and report the untested scale explicitly; mocks do not count as ten SITL vehicles.
+
+Required video tests: discovery and mapping for every configured ID; select each stream; repeated and rapid switching; no stale previous image attributed to new source; one active decoder; invalid endpoint; missing source; selected vehicle loss/reconnection; stream recovery; restart and configuration persistence; RTSP and RTP/UDP reception; video selection does not change control owner. Record relevant logs and resource observations.
+
+Required joystick tests: no-control startup; select each connected target; prove outgoing control messages target only the owner (except deliberate release traffic); transfer in both directions; inspect queued messages during transfer; nonconsecutive IDs and swapped IDs; video selection independence; disconnect/reconnect; missing target; no silent reassignment; preserve existing native joystick calibration. Use MAVLink capture or instrumented automated tests and SITL evidence, not just a successful UI selection or log statement. Test any existing joystick actions that can change vehicle state.
+
+Hardware limitation: final USB joystick verification requires the user's physical interaction. Do not assume the coding agent can physically move the joystick or observe vehicle response. Implement automated routing tests and supply a short manual test procedure for the user, including expected target IDs and observable pass/fail results. Mark physical tests PENDING USER VERIFICATION until actually confirmed. Do not weaken tests to make them pass.
+
+## 8. Required deliverables
+A working feature branch; source changes; reproducible build/run commands and test scripts; a concise README covering configuration and operation; and a final report with baseline commit, changed files, architecture decisions, test matrix (PASS/FAIL/NOT RUN/PENDING USER VERIFICATION), evidence/log locations, remaining risks and exact manual steps. Record actual observed results, not expected results as if observed. Distinguish simulator success from hardware or flight qualification. Do not declare the entire project complete until required tests pass or remaining validation is explicitly identified as outstanding.
+
+Start now by inspecting the repository and establishing the clean v5.0.8 feature branch. Then proceed with implementation and testing, not just recommendations.
